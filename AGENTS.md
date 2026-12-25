@@ -4,8 +4,8 @@ A Mac app written in Blood that shows what is filling a disk. People who don't p
 some of them read this code. Write for them.
 
 - Learn Blood from its own guide (`blood guide`), not from memory. It is new and changes quickly.
-- While working: `blood test`. Before you call it done: `./make-app.sh`, and `blood lint` with no
-  advice about files in `src/`.
+- On a new computer, run `blood pkg fetch` once. While working: `blood test`. Before you call it done:
+  `./make-app.sh`, and `blood lint` with no advice about files in `src/`.
 - `help_out` in `src/look.blood` keeps exactly `needs { Disk, std.sys.Clock }`. Never widen it. If a
   change seems to need that, stop and ask.
 - The app locks itself (`src/lock.blood`) before it looks at anything. Never loosen the lock, and never do

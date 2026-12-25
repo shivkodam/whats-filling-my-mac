@@ -26,6 +26,7 @@ You need a Mac with an Apple chip, macOS 15 or newer, Apple's command line tools
 Blood fetches the exact version this project uses by itself.
 
 ```sh
+blood pkg fetch   # once, at the start: downloads the parts of Blood that this app uses
 blood test        # while you work
 blood lint        # advice about your code; ignore what it says about Blood's own packages
 ./make-app.sh     # everything: checks, tests, attempts to cheat, and the app in ~/Applications

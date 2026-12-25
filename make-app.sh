@@ -10,6 +10,7 @@ cd "$(dirname "$0")"
 name="What's Filling My Mac.app"
 version=$(sed -n 's/^pub const VERSION: str = "\(.*\)"$/\1/p' src/order.blood)
 
+blood pkg fetch
 blood check
 blood test
 ./tools/try-to-cheat.sh
