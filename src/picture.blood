@@ -1,0 +1,178 @@
+/// What the window shows: one folder, its biggest contents first.
+namespace filling
+
+/// More rows than this and the smallest are added up in a single line.
+pub const MOST_ROWS: u64 = 60
+
+/// A smaller gap than this between "used" and "found" is not worth a line of its own.
+const WORTH_SAYING: u64 = 1_000_000_000
+
+@derive(Copy, Eq, Show)
+pub enum RowKind {
+    /// Click to go inside.
+    Folder { id: u32 }
+    /// Click to show it in Finder.
+    File { ix: u32 }
+    /// The app did not look in here, so it does not know the size.
+    Closed
+    /// Several things added together. Nothing to click.
+    Rest
+    /// Space that is used but cannot be seen into.
+    Unseen
+}
+
+@derive(Show)
+pub struct Row {
+    pub kind: RowKind
+    /// Empty when it has been covered up.
+    pub name: str
+    pub note: str = ""
+    pub bytes: u64 = 0
+    /// The name is the same on everyone's Mac, so it can stay when names are covered up.
+    pub common: bool = false
+}
+
+/// One step in the trail at the top, such as This Mac › Users › ana.
+@derive(Show)
+pub struct Step {
+    pub id: u32
+    /// Empty when it has been covered up.
+    pub name: str
+    pub common: bool = false
+}
+
+@derive(Show)
+pub struct Picture {
+    pub at: u32 = 0
+    pub path: str = ""
+    pub trail: Vec<Step> = []
+    pub rows: Vec<Row> = []
+    /// Size of the folder being shown.
+    pub bytes: u64 = 0
+    pub files: u64 = 0
+    /// How many folders, in the whole search, could not be looked into.
+    pub closed: u64 = 0
+    pub finished: bool = false
+    /// How long the search has taken so far, in billionths of a second.
+    pub took: u64 = 0
+    pub space: Space = Space {}
+}
+
+/// The same picture with the names covered up. They are taken out, not painted over: what comes
+/// back does not have them in it, so nothing that draws it could show them.
+///
+/// A name only stays if it was marked as common. Anything nobody thought about is covered.
+pub fn Picture.cover(move p: Picture) -> Picture {
+    p.path = ""
+    for r in mut p.rows { if !r.common { r.name = "" } }
+    for s in mut p.trail { if !s.common { s.name = "" } }
+    p
+}
+
+/// Draws up folder `at` from what is known so far.
+pub fn Tree.picture(t: Tree, at: u32, home: str, space: Space) -> Picture {
+    let here = t.folders[at.to_u64()]
+    let rows = t.things(at, home)
+    let extra: u64 = 0
+    let extra_bytes: u64 = 0
+    while rows.len() > MOST_ROWS {
+        let r = rows.pop() catch { NotFound {} => break }
+        extra += 1
+        extra_bytes += r.bytes
+    }
+    if here.small_bytes > 0 {
+        rows.push(Row { kind: .Rest, name: counted(here.small_files, "small file", "small files"), bytes: here.small_bytes, common: true })
+    }
+    let finished = t.finished()
+    if at == 0 && t.start == "/" && finished {
+        // Some files share space with copies of themselves, so what we counted can be a little too
+        // high. That makes this a "no less than", never an exact figure.
+        let used = space.total - space.free
+        if used > here.bytes + WORTH_SAYING {
+            rows.push(Row {
+                kind: .Unseen
+                name: "Out of sight"
+                note: "Folders not looked in, snapshots and so on"
+                bytes: used - here.bytes
+                common: true
+            })
+        }
+    }
+    rows.sort_by { a, b => b.bytes.cmp(a.bytes) }
+    if extra > 0 {
+        rows.push(Row { kind: .Rest, name: counted(extra, "smaller item", "smaller items"), bytes: extra_bytes, common: true })
+    }
+    for r in move t.closed(at, home) { rows.push(move r) }
+
+    Picture {
+        at
+        path: t.path(at)
+        trail: t.trail(at, home)
+        rows: move rows
+        bytes: here.bytes
+        files: t.files
+        closed: t.private_folders + t.failed_folders
+        finished
+        took: t.took
+        space
+    }
+}
+
+/// Every folder and big file in folder `at`, biggest first.
+pub fn Tree.things(t: Tree, at: u32, home: str) -> Vec<Row> {
+    let here = t.folders[at.to_u64()]
+    let path = t.path(at)
+    let rows: Vec<Row> = []
+    for i in here.first..here.first + here.count {
+        let f = t.folders[i.to_u64()]
+        if f.bytes == 0 { continue }
+        let inside = join(path, f.name)
+        rows.push(Row {
+            kind: .Folder { id: i }
+            name: f.name.clone()
+            note: what_is(inside, f.name, home)
+            bytes: f.bytes
+            common: is_common(inside, f.name, home)
+        })
+    }
+    for i in here.first_big..here.first_big + here.count_big {
+        let file = t.big[i.to_u64()]
+        rows.push(Row { kind: .File { ix: i }, name: file.name.clone(), bytes: file.bytes })
+    }
+    rows.sort_by { a, b => b.bytes.cmp(a.bytes).then(a.name.cmp(b.name)) }
+    rows
+}
+
+/// The folders in folder `at` that were not looked into, and why.
+fn Tree.closed(t: Tree, at: u32, home: str) -> Vec<Row> {
+    let here = t.folders[at.to_u64()]
+    let path = t.path(at)
+    let rows: Vec<Row> = []
+    for i in here.first..here.first + here.count {
+        let f = t.folders[i.to_u64()]
+        let note = match f.status {
+            .Private => "macOS keeps this private"
+            .LeftOut => "Left out on purpose"
+            .Failed => "This could not be opened"
+            _ => continue
+        }
+        rows.push(Row { kind: .Closed, name: f.name.clone(), note, common: is_common(join(path, f.name), f.name, home) })
+    }
+    rows.sort_by { a, b => a.name.cmp(b.name) }
+    rows
+}
+
+fn Tree.trail(t: Tree, at: u32, home: str) -> Vec<Step> {
+    let steps: Vec<Step> = []
+    let id = at
+    while id != 0 {
+        let name = t.folders[id.to_u64()].name.clone()
+        let common = is_common(t.path(id), name, home)
+        steps.push(Step { id, name: move name, common })
+        id = t.folders[id.to_u64()].parent
+    }
+    let whole_mac = t.start == "/"
+    steps.push(Step { id: 0, name: if whole_mac { "This Mac" } else { t.start.clone() }, common: whole_mac })
+    steps.reverse()
+    steps
+}

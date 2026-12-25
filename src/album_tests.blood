@@ -1,0 +1,56 @@
+namespace filling
+
+test "a video never replaces another file" {
+    provide { std.sys.Host, Album.OnDisk } {
+        let t = std.r#test.TempDir.with_prefix("album")?
+        defer t.close()?
+        let first = t.join("Movies/What's filling my Mac.gif")?
+        let second = t.join("Movies/What's filling my Mac 2.gif")?
+        let third = t.join("Movies/What's filling my Mac 3.gif")?
+        std.sys.Fs.make_dir_all(t.join("Movies")?)?
+        std.sys.write_text(first, "a wedding")?
+
+        assert save_in_movies([1, 2, 3], t.path())? == second
+        assert save_in_movies([4, 5], t.path())? == third
+        assert std.sys.Fs.read_text(first)? == "a wedding"
+        assert std.sys.Fs.read(second)? == [1, 2, 3]
+        assert std.sys.Fs.read(third)? == [4, 5]
+    }
+}
+
+test "it does not write through a link to somewhere else" {
+    provide { std.sys.Host, Album.OnDisk } {
+        let t = std.r#test.TempDir.with_prefix("album")?
+        defer t.close()?
+        let precious = t.join("precious.txt")?
+        let link = t.join("video.gif")?
+        std.sys.write_text(precious, "precious")?
+        std.sys.Fs.symlink(precious, link)?
+        assert (try Album.save(link, [1])) is .Err(.Taken)
+        assert std.sys.Fs.read_text(precious)? == "precious"
+    }
+}
+
+test "with no Movies folder it gives up instead of making one" {
+    provide { std.sys.Host, Album.OnDisk } {
+        let t = std.r#test.TempDir.with_prefix("album")?
+        defer t.close()?
+        assert (try save_in_movies([1], t.path())) is .Err(.Refused)
+        assert std.sys.Fs.list(t.path())?.is_empty()
+    }
+}
+
+/// A disk that is full. The file can be made, but nothing fits in it.
+layer std.sys.Fs.Full: std.sys.Fs needs { std.sys.Fs } {
+    fn write_all(_fd: std.os.Fd, _bytes: [u8]) fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOSPC, "video") }
+    ..
+}
+
+test "when the disk fills up half way, it says so" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("album")?
+        defer t.close()?
+        let path = t.join("video.gif")?
+        provide { std.sys.Fs.Full, Album.OnDisk } { assert (try Album.save(path, [1])) is .Err(.HalfDone) }
+    }
+}

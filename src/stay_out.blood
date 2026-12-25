@@ -1,0 +1,14 @@
+/// The folders this app does not go into, even though it could.
+namespace filling
+
+/// In here macOS would ask "wants to access your contacts", or your calendar, or your reminders. They
+/// are tiny, so it is not worth the fright.
+const TINY: [str; 3] = ["Library/Application Support/AddressBook", "Library/Calendars", "Library/Reminders"]
+
+/// macOS asks before an app may look in these, or in something inside them.
+const ASKED_ABOUT: [str; 7] = ["Desktop", "Documents", "Downloads", "Library", "Movies", "Music", "Pictures"]
+
+pub fn stay_out_of(home: str, no_questions: bool) -> Vec<str> {
+    if home.is_empty() { return [] }
+    if no_questions { [join(home, name) for name in ASKED_ABOUT] } else { [join(home, name) for name in TINY] }
+}

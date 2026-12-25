@@ -1,0 +1,68 @@
+/// These use the real disk, inside a temporary folder that is thrown away afterwards.
+namespace filling
+
+test "a real folder adds up, with every trap in it" {
+    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, MacDiskFacts, Disk.ThisMac } {
+        let t = std.r#test.TempDir.with_prefix("filling")?
+        defer t.close()?
+        std.sys.Fs.make_dir_all(t.join("a/b/c"))?
+        std.sys.write_text(t.join("note.txt"), "hello")?
+        std.sys.write_text(t.join("a/b/c/deep.txt"), "hello")?
+        std.sys.Fs.write(t.join("a/film.mov"), std.bytes.Bytes.into_vec(std.bytes.Bytes.zeroed(21_000_000)))?
+
+        let dir = std.os.DirFd.open_dir(t.path())?
+        defer std.os.DirFd.close_quiet(move dir)
+        // The same film under a second name, and a folder nobody may open.
+        dir.link_at_bytes("a/film.mov", dir, "a/b/same-film.mov", 0)?
+        dir.mkdir_at_bytes("locked", 0)?
+        defer dir.unlink_at("locked", std.os.AT_REMOVEDIR)?
+
+        let tree = std.sync.Mutex.new(Tree.new(t.path()))
+        help_out(tree)
+        let done = std.sync.Mutex.into_inner(move tree)
+
+        assert done.finished()
+        assert done.private_folders == 1
+        assert done.files == 3
+        assert done.big.len() == 1
+        assert done.folders.len() == 5
+        assert done.folders[0].bytes >= 21_000_000 && done.folders[0].bytes < 21_100_000
+    }
+}
+
+test "the disk says how big it is" {
+    provide { MacDiskFacts, std.os.Libc, walk.DarwinBulkSys, Disk.ThisMac } {
+        let s = Disk.space("/")
+        assert s.total > 0
+        assert s.free < s.total
+        assert Disk.space("/no/such/folder") == Space {}
+    }
+}
+
+test "it knows gone from private, and both from something being wrong" {
+    provide { MacDiskFacts, std.os.Libc, walk.DarwinBulkSys, Disk.ThisMac } {
+        assert (try Disk.look("/no/such/folder")) is .Err(.Gone)
+        assert (try Disk.look("/etc/hosts")) is .Err(.Gone)
+        assert (try Disk.look("/private/var/root")) is .Err(.Private)
+        let deep = "/tmp"
+        for _ in 0..300 { deep.push("/much too deep") }
+        assert (try Disk.look(deep)) is .Err(.Failed)
+    }
+}
+
+test "folders that are still in iCloud, or on another disk, are left alone" {
+    assert !goes_elsewhere(0, 0, "/Users/ana", "dev")
+    assert goes_elsewhere(NOT_DOWNLOADED, 0, "/Users/ana/iCloud", "old photos")
+    assert goes_elsewhere(0, DOORWAY, "/Volumes", "Memory stick")
+    assert !goes_elsewhere(0, DOORWAY, "/System/Volumes", "VM")
+    assert goes_elsewhere(0, DOORWAY, "/System/Volumes", "Data")
+}
+
+test "the doorway to another disk is never opened, except macOS's own" {
+    provide { MacDiskFacts, std.os.Libc, walk.DarwinBulkSys, Disk.ThisMac } {
+        for name in Disk.look("/")?.folders { assert name != "dev" }
+        let inside = Disk.look("/System/Volumes")?.folders
+        assert inside.contains("VM")
+        assert !inside.contains("Data")
+    }
+}

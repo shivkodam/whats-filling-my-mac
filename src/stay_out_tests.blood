@@ -1,0 +1,9 @@
+namespace filling
+
+test "contacts, calendar and reminders are always left out, and the rest only when asked" {
+    assert stay_out_of("/Users/ana", false).contains("/Users/ana/Library/Calendars")
+    assert !stay_out_of("/Users/ana", false).contains("/Users/ana/Documents")
+    // Leaving out the whole Library leaves out the calendar in it too.
+    for name in ["Desktop", "Documents", "Library"] { assert stay_out_of("/Users/ana", true).contains("/Users/ana/$name") }
+    assert stay_out_of("", true).is_empty()
+}

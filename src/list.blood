@@ -1,0 +1,42 @@
+/// The same answer as plain text, for a Terminal window or an AI helper.
+namespace filling
+
+/// Anything smaller than this share of the whole is left out, so the list stays short.
+const SMALLEST_SHARE: u64 = 100
+
+/// The biggest folders and files at any depth, one to a line, each with its full path.
+pub fn Tree.list(t: Tree, home: str, space: Space) -> str {
+    let all = t.folders[0].bytes
+    let out = "${size(all)} in ${counted(t.files, "file", "files")}, measured in ${how_long(t.took)}.\n"
+    if space.total > 0 { out.push("${size(space.free)} free of ${size(space.total)} on this disk.\n") }
+    if t.private_folders > 0 { out.push("Not counted: ${counted(t.private_folders, "folder", "folders")} that macOS keeps private.\n") }
+    if t.failed_folders > 0 { out.push("Not counted: ${counted(t.failed_folders, "folder", "folders")} that could not be opened.\n") }
+    for i in 0..t.folders.len() {
+        if t.folders[i].status == .LeftOut { out.push("Not counted: ${t.path(i.to_u32())}, left out on purpose.\n") }
+    }
+    out.push("Anything under ${size(all / SMALLEST_SHARE)} is not shown.\n\n")
+    t.list_folder(0, home, mut out)
+    out
+}
+
+fn Tree.list_folder(t: Tree, at: u32, home: str, mut out: str) {
+    let here = t.path(at)
+    if at == 0 { list_line(t.folders[0].bytes, here, what_is(here, "", home), mut out) }
+    for r in t.things(at, home) {
+        if r.bytes * SMALLEST_SHARE < t.folders[0].bytes { return }
+        let path = join(here, r.name)
+        match r.kind {
+            .Folder { id } => { list_line(r.bytes, path, r.note, mut out); t.list_folder(id, home, mut out) }
+            .File { .. } => list_line(r.bytes, path, r.note, mut out)
+            _ => ()
+        }
+    }
+}
+
+fn list_line(bytes: u64, path: str, note: str, mut out: str) {
+    let amount = size(bytes)
+    for _ in amount.len()..9 { out.push(" ") }
+    out.push("$amount  $path")
+    if !note.is_empty() { out.push("  ($note)") }
+    out.push("\n")
+}

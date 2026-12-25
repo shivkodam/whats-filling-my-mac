@@ -1,0 +1,83 @@
+namespace filling
+
+fn names(p: Picture) -> str {
+    let all: Vec<str> = []
+    for r in p.rows { all.push(r.name.clone()) }
+    std.text.join(all, ", ")
+}
+
+test "the biggest things come first, and what nobody could look into last" {
+    let p = made_up().picture(0, "/Users/ana", Space {})
+    assert names(p) == "Users, 2 small files, Library"
+    assert p.rows[0].kind == .Folder { id: 1 }
+    assert p.rows[0].note == "Everyone's personal files"
+    assert p.rows[2].kind == .Closed
+    assert p.closed == 1
+    assert p.bytes == 50_004_000
+    assert p.path == "/"
+}
+
+test "inside a folder, big files are named and the trail leads back" {
+    let p = made_up().picture(1, "/Users/ana", Space {})
+    assert names(p) == "film.mov, ana"
+    assert p.rows[0].kind == .File { ix: 0 }
+    assert p.rows[1].note == "Your home folder"
+    assert p.trail.len() == 2
+    assert p.trail[0].name == "This Mac" && p.trail[0].id == 0
+    assert p.trail[1].name == "Users" && p.trail[1].id == 1
+}
+
+test "a crowded folder shows the biggest and adds up the rest" {
+    let t = Tree.new("/x")
+    t.busy = 1
+    let found = Listing {}
+    for i in 0..100u64 { found.big.push(BigFile { name: "f$i", bytes: 1_000 + i }) }
+    t.add(job(t, 0), move found)
+    let p = t.picture(0, "", Space {})
+    assert p.rows.len() == MOST_ROWS + 1
+    assert p.rows[0].name == "f99"
+    assert p.rows[60].name == "40 smaller items"
+    let sum: u64 = 0
+    for r in p.rows { sum += r.bytes }
+    assert sum == p.bytes
+}
+
+test "folders that turned out empty are not shown" {
+    let t = Tree.new("/x")
+    t.busy = 2
+    t.add(job(t, 0), Listing { folders: ["nothing"] })
+    t.add(job(t, 1), Listing {})
+    assert t.picture(0, "", Space {}).rows.is_empty()
+}
+
+test "space nobody can see into is mentioned once the search is over" {
+    let space = Space { total: 500_000_000_000, free: 100_000_000_000 }
+    let t = made_up()
+    let p = t.picture(0, "", space)
+    // It is the biggest thing here, so it belongs at the top.
+    assert p.rows[0].kind == .Unseen
+    assert p.rows[0].bytes == 400_000_000_000 - p.bytes
+    // Not inside other folders, not while still looking, and not for a tiny gap.
+    assert names(t.picture(1, "", space)) == "film.mov, ana"
+    assert names(t.picture(0, "", Space { total: 60_000_000, free: 1_000 })) == "Users, 2 small files, Library"
+    t.busy = 1
+    assert names(t.picture(0, "", space)) == "Users, 2 small files, Library"
+}
+
+test "a locked folder is still there when a hundred other things are bigger" {
+    let t = Tree.new("/x", 0, ["/x/diary"])
+    t.busy = 3
+    let found = Listing { folders: ["mail", "broken", "diary"], small_bytes: 5_000, small_files: 3 }
+    for i in 0..100u64 { found.big.push(BigFile { name: "f$i", bytes: 1_000 + i }) }
+    t.add(job(t, 0), move found)
+    t.give_up(job(t, 1), .Private)
+    t.give_up(job(t, 2), .Failed)
+    let p = t.picture(0, "", Space {})
+    let all = names(p)
+    assert all.starts_with("3 small files, f99, ")
+    assert all.ends_with("f40, 40 smaller items, broken, diary, mail")
+    let notes = [r.note.clone() for r in p.rows].slice(62, 65)
+    assert notes == ["This could not be opened", "Left out on purpose", "macOS keeps this private"]
+    // Leaving something out on purpose is not the same as not being able to look.
+    assert p.closed == 2
+}

@@ -1,0 +1,238 @@
+/// Writes animated GIFs, the kind of moving picture you can paste almost anywhere.
+///
+/// Each picture after the first only stores the dots that changed, so a screen that stays still
+/// costs next to nothing.
+namespace filling
+
+/// A GIF picture can use 256 colors. The last one is kept back to mean "same as before".
+const MOST_COLORS: u64 = 255
+const SAME: u8 = 255
+
+/// Shades are told apart by the top 6 bits of red, green and blue. Nobody can see the rest.
+const SHADES: u64 = 1 << 18
+
+pub struct Gif {
+    w: u64
+    h: u64
+    out: std.bytes.Bytes
+    /// The last picture added, to compare the next one with. Empty before the first.
+    last: Vec<u8>
+    /// Where each shade is in the list of colors being counted, plus one. All zero in between.
+    place: Vec<u32>
+}
+
+/// A rectangle of dots.
+@derive(Copy)
+struct Area { x: u64, y: u64, w: u64, h: u64 }
+
+/// One color in the picture being added, how many dots have it, and its number in the palette.
+@derive(Copy)
+struct Color { bgr: u32, dots: u64 = 0, index: u8 = 0 }
+
+pub fn Gif.new(w: u64, h: u64) -> Gif {
+    let out = std.bytes.Bytes.new()
+    out.push_str("GIF89a")
+    out.push_u16_le(w.to_u16())
+    out.push_u16_le(h.to_u16())
+    // No palette shared between pictures. Each one brings its own.
+    out.push_bytes([0, 0, 0])
+    // Play it over and over.
+    out.push_bytes([0x21, 0xff, 11])
+    out.push_str("NETSCAPE2.0")
+    out.push_bytes([3, 1, 0, 0, 0])
+    Gif { w, h, out: move out, last: [], place: Vec.filled(SHADES, 0) }
+}
+
+/// Adds a picture that stays up for `hold` hundredths of a second. `dots` has four bytes for each
+/// dot: blue, green, red, and one to ignore. That is how a window hands them over.
+pub fn Gif.add(mut g: Gif, dots: [u8], hold: u16) requires dots.len() == g.w * g.h * 4 {
+    let area = g.what_changed(dots)
+    let (palette, picture) = g.paint_by_numbers(dots, area)
+
+    // Leave the last picture where it is, and let it show through wherever this one says SAME.
+    g.out.push_bytes([0x21, 0xf9, 4, 0b101])
+    g.out.push_u16_le(hold)
+    g.out.push_bytes([SAME, 0])
+
+    g.out.push_byte(0x2c)
+    for n in [area.x, area.y, area.w, area.h] { g.out.push_u16_le(n.to_u16()) }
+    g.out.push_byte(0x87)
+    g.out.push_bytes(palette)
+    squeeze(picture, mut g.out)
+
+    if g.last.is_empty() { g.last = Vec.filled(dots.len(), 0) }
+    g.last.copy_from_slice(0, dots, 0, dots.len())
+}
+
+pub fn Gif.finish(move g: Gif) -> Vec<u8> {
+    g.out.push_byte(0x3b)
+    std.bytes.Bytes.into_vec(move g.out)
+}
+
+/// Whether the dot at `at` differs from the last picture.
+@inline
+fn Gif.is_new(g: Gif, dots: [u8], at: u64) -> bool {
+    g.last.is_empty() || dots[at] != g.last[at] || dots[at + 1] != g.last[at + 1] || dots[at + 2] != g.last[at + 2]
+}
+
+/// The smallest rectangle around everything that changed. A single dot if nothing did, because a
+/// GIF has no way to say "just wait".
+fn Gif.what_changed(g: Gif, dots: [u8]) -> Area {
+    if g.last.is_empty() { return Area { x: 0, y: 0, w: g.w, h: g.h } }
+    let left = g.w
+    let right: u64 = 0
+    let top = g.h
+    let bottom: u64 = 0
+    for y in 0..g.h {
+        let row = y * g.w * 4
+        if std.bytes.eq(dots[row..row + g.w * 4], g.last[row..row + g.w * 4]) { continue }
+        for x in 0..g.w {
+            if !g.is_new(dots, row + x * 4) { continue }
+            left = std.num.min(left, x)
+            right = std.num.max(right, x)
+            top = std.num.min(top, y)
+            bottom = y
+        }
+    }
+    if left == g.w { return Area { x: 0, y: 0, w: 1, h: 1 } }
+    Area { x: left, y: top, w: right - left + 1, h: bottom - top + 1 }
+}
+
+/// Picks the colors this picture needs most, and says which one goes on each dot of `area`.
+fn Gif.paint_by_numbers(mut g: Gif, dots: [u8], area: Area) -> (Vec<u8>, Vec<u8>) {
+    let colors: Vec<Color> = []
+    for y in area.y..area.y + area.h {
+        for x in area.x..area.x + area.w {
+            let at = (y * g.w + x) * 4
+            if !g.is_new(dots, at) { continue }
+            let bgr = bgr_at(dots, at)
+            let shade = shade_of(bgr)
+            if g.place[shade] == 0 {
+                colors.push(Color { bgr })
+                g.place[shade] = colors.len().to_u32()
+            }
+            colors[g.place[shade].to_u64() - 1].dots += 1
+        }
+    }
+
+    let order = [i for i in 0..colors.len()]
+    order.sort_by { a, b => colors[b].dots.cmp(colors[a].dots).then(a.cmp(b)) }
+    let palette: Vec<u8> = Vec.filled(256 * 3, 0)
+    for rank in 0..order.len() {
+        let bgr = colors[order[rank]].bgr
+        if rank < MOST_COLORS {
+            palette[rank * 3] = (bgr >> 16 & 0xff).to_u8()
+            palette[rank * 3 + 1] = (bgr >> 8 & 0xff).to_u8()
+            palette[rank * 3 + 2] = (bgr & 0xff).to_u8()
+            colors[order[rank]].index = rank.to_u8()
+        } else {
+            colors[order[rank]].index = closest(palette, bgr)
+        }
+    }
+
+    let picture: Vec<u8> = Vec.with_capacity(area.w * area.h)
+    for y in area.y..area.y + area.h {
+        for x in area.x..area.x + area.w {
+            let at = (y * g.w + x) * 4
+            picture.push(if g.is_new(dots, at) {
+                colors[g.place[shade_of(bgr_at(dots, at))].to_u64() - 1].index
+            } else {
+                SAME
+            })
+        }
+    }
+    for c in colors { g.place[shade_of(c.bgr)] = 0 }
+    (move palette, move picture)
+}
+
+@inline
+fn bgr_at(dots: [u8], at: u64) -> u32 {
+    dots[at].to_u32() | dots[at + 1].to_u32() << 8 | dots[at + 2].to_u32() << 16
+}
+
+@inline
+fn shade_of(bgr: u32) -> u64 {
+    ((bgr >> 2 & 0x3f) | (bgr >> 10 & 0x3f) << 6 | (bgr >> 18 & 0x3f) << 12).to_u64()
+}
+
+/// The palette color that looks most like this one.
+fn closest(palette: [u8], bgr: u32) -> u8 {
+    let best: u64 = 0
+    let least = std.i32.MAX
+    for i in 0..MOST_COLORS {
+        let red = palette[i * 3].to_i32() - (bgr >> 16 & 0xff).to_i32()
+        let green = palette[i * 3 + 1].to_i32() - (bgr >> 8 & 0xff).to_i32()
+        let blue = palette[i * 3 + 2].to_i32() - (bgr & 0xff).to_i32()
+        let off = red * red + green * green + blue * blue
+        if off < least { least = off; best = i }
+    }
+    best.to_u8()
+}
+
+const START_OVER: u32 = 256
+const THE_END: u32 = 257
+const FIRST_RUN: u32 = 258
+const MOST_RUNS: u32 = 4096
+
+/// How a GIF is made small. Every run of dots that has come up before is replaced by a number
+/// that stands for the whole run. Its proper name is LZW.
+fn squeeze(dots: [u8], mut out: std.bytes.Bytes) {
+    out.push_byte(8)
+    let packer = Packer { block: std.bytes.Bytes.with_capacity(255) }
+    // longer[run * 256 + dot] is the number for "that run, then this dot", or 0 if it is new.
+    let longer: Vec<u16> = Vec.filled(MOST_RUNS.to_u64() * 256, 0)
+    let next = FIRST_RUN
+    let width: u32 = 9
+    packer.put(START_OVER, width, mut out)
+    let run = dots[0].to_u32()
+    for dot in dots[1..dots.len()] {
+        let at = run.to_u64() * 256 + dot.to_u64()
+        if longer[at] != 0 { run = longer[at].to_u32(); continue }
+        packer.put(run, width, mut out)
+        run = dot.to_u32()
+        longer[at] = next.to_u16()
+        if next == 1 << width { width += 1 }
+        next += 1
+        if next == MOST_RUNS {
+            packer.put(START_OVER, width, mut out)
+            for n in mut longer { n = 0 }
+            next = FIRST_RUN
+            width = 9
+        }
+    }
+    packer.put(run, width, mut out)
+    if next == 1 << width { width += 1 }
+    packer.put(THE_END, width, mut out)
+    packer.finish(mut out)
+}
+
+/// Packs numbers of any width into bytes, in blocks of up to 255 as GIF wants them.
+struct Packer {
+    block: std.bytes.Bytes
+    waiting: u32 = 0
+    bits: u32 = 0
+}
+
+fn Packer.put(mut p: Packer, n: u32, width: u32, mut out: std.bytes.Bytes) {
+    p.waiting |= n << p.bits
+    p.bits += width
+    while p.bits >= 8 {
+        p.block.push_byte((p.waiting & 0xff).to_u8())
+        p.waiting >>= 8
+        p.bits -= 8
+        if p.block.len() == 255 { p.send_block(mut out) }
+    }
+}
+
+fn Packer.send_block(mut p: Packer, mut out: std.bytes.Bytes) {
+    out.push_byte(p.block.len().to_u8())
+    out.push_bytes(p.block.view_of())
+    p.block.clear()
+}
+
+fn Packer.finish(mut p: Packer, mut out: std.bytes.Bytes) {
+    if p.bits > 0 { p.block.push_byte((p.waiting & 0xff).to_u8()) }
+    if !p.block.is_empty() { p.send_block(mut out) }
+    // An empty block ends the picture.
+    out.push_byte(0)
+}

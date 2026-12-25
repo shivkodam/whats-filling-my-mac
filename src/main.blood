@@ -1,0 +1,133 @@
+/// Where the app starts. It works out what is wanted, locks itself, and only then starts looking.
+/// Helpers go through the folders while the window shows what they have found so far.
+namespace filling
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host
+        std.os.Libc
+        std.tasks.Tasks = std.tasks.PoolTasks
+        MacLock
+        walk.DarwinBulkSys
+        MacDiskFacts
+        Disk.ThisMac
+        Album.OnDisk
+        ui.WindowHost
+        ui.desktop.DesktopSys
+        ui.desktop.Host.Live
+    } {
+        let order = read_order(std.os.args())
+        match order.wish {
+            .Help => return say(HELP)
+            .Version => return say("$VERSION\n")
+            .Unclear { problem } => return complain("$problem Try --help.")
+            _ => ()
+        }
+        let .Some(start) = find_folder(order.start) else { return complain("There is no folder called \"${order.start}\".") }
+        let home = find_folder(std.sys.home_dir() ?? "") ?? ""
+        let film: Option<str> = if order.wish is .Video { file } { find_place(file) } else { .None }
+        if order.wish is .Video { file } && film.is_none() { return complain("There is no folder to put \"$file\" in.") }
+
+        let may = if film is .Some(path) { MayMake.File { path: path.clone() } }
+            else if order.wish == .Window && find_folder(join(home, PLACE)) is .Some(folder) { MayMake.OwnVideos { folder: folder.clone() } }
+            else { MayMake.Nothing }
+        let app = own_place(std.path.resolve(std.sys.Process.self_path() ?? "") ?? "")
+        if !lock(may, app) { return complain(CANNOT_LOCK) }
+
+        let tree = Tree.new(start, std.sys.Clock.now(), stay_out_of(home, order.no_questions))
+        if film is .Some(path) { return make_video(move tree, path, home) }
+        if order.wish == .List { return say(search(move tree).list(home, Disk.space(start))) }
+        open_window(move tree, home)
+    }
+}
+
+const CANNOT_LOCK: str = """
+    macOS would not lock this app, so it did not look at anything. This happens when another program
+    that is locked itself, such as an AI helper, starts it. Start it from outside that lock.
+    """
+
+/// The full path of a folder, following shortcuts and filling in the rest of "Movies" or "..".
+/// Nothing if there is no such folder.
+fn find_folder(path: str) -> Option<str> needs { std.sys.Fs } {
+    if path.is_empty() { return .None }
+    try {
+        let full = std.path.resolve(path)?
+        if std.sys.Fs.stat(full)?.kind == .Dir { .Some(move full) } else { .None }
+    } catch { std.sys.IoError { .. } => .None }
+}
+
+/// The full path that a new file would get. Nothing if there is no folder to put it in.
+fn find_place(file: str) -> Option<str> needs { std.sys.Fs } {
+    let name = std.path.file_name_in(.Posix, file) catch { NotFound {} => return .None }
+    let folder = std.path.parent_in(.Posix, file) catch { NotFound {} => "." }
+    if find_folder(if folder.is_empty() { "." } else { folder }) is .Some(full) { .Some(join(full, name)) } else { .None }
+}
+
+/// Goes through everything and comes back with the result.
+fn search(move empty: Tree) -> Tree needs { Disk, std.sys.Clock, std.tasks.Tasks } {
+    let tree = std.sync.Mutex.new(move empty)
+    std.tasks.for_n_unordered(HELPERS, HELPERS) { _ => help_out(tree) }
+    std.sync.Mutex.into_inner(move tree)
+}
+
+fn open_window(move empty: Tree, home: str) -> u8 needs {
+    Disk, Album, std.sys.Clock, std.tasks.Tasks, std.os.Libc, ui.WindowHost, ui.desktop.Host
+} {
+    let tree = std.sync.Mutex.new(move empty)
+    let bell = std.sync.Channel.unbounded<()>()
+    scope {
+        let helpers = fork { std.tasks.for_n_unordered(HELPERS, HELPERS) { _ => stand_by(tree, bell) } }
+        show(tree, bell, home)
+        // The window is closed. The helpers only ever read, so it is safe to stop them mid-way.
+        std.os.exit(0)
+        helpers.join_ok()
+    }
+    bell.release()
+    let _ = std.sync.Mutex.into_inner(move tree)
+    0
+}
+
+/// Helps with a search, then waits for the bell that means "look again".
+fn stand_by(tree: std.sync.Mutex<Tree>, bell: std.sync.Channel<()>) needs { Disk, std.sys.Clock } {
+    loop {
+        help_out(tree)
+        bell.recv() catch { std.sync.ChannelClosed {} => return }
+    }
+}
+
+fn make_video(move empty: Tree, file: str, home: str) -> u8 needs {
+    Disk, Album, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost
+} {
+    let start = empty.start.clone()
+    let tree = std.sync.Mutex.new(move empty)
+    let story = Story {}
+    scope {
+        let helpers = fork { std.tasks.for_n_unordered(HELPERS, HELPERS) { _ => help_out(tree) } }
+        let finished = false
+        while !finished {
+            std.sys.Clock.sleep(BEAT)
+            let now = tree.with { mut t => t.picture(0, home, Disk.space(start)) }
+            finished = now.finished
+            story.remember(move now)
+        }
+        helpers.join_ok()
+    }
+    let result = std.sync.Mutex.into_inner(move tree)
+    let camera = Camera.open()
+    for shot in storyboard(story, result, home, Disk.space(start)) { camera.take(shot) }
+    match try Album.save(file, camera.finish()) {
+        .Ok(_) => say("Saved $file. Watch it before you share it.\n")
+        .Err(.Taken) => complain("\"$file\" already exists, so nothing was saved.")
+        .Err(.Refused) => complain("\"$file\" could not be saved.")
+        .Err(.HalfDone) => complain("\"$file\" could not be finished, and half of it is still there.")
+    }
+}
+
+fn say(text: str) -> u8 needs { std.sys.Stdio } {
+    if (try std.sys.Stdio.write_out(text)).is_ok() { 0 } else { 1 }
+}
+
+fn complain(text: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(text)
+    1
+}

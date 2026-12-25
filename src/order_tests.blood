@@ -1,0 +1,21 @@
+namespace filling
+
+test "a double click opens the window on the whole Mac" {
+    assert read_order([]) == Order { wish: .Window, start: "/" }
+}
+
+test "options are understood in any order" {
+    assert read_order(["--list"]) == Order { wish: .List, start: "/" }
+    assert read_order(["--look-in", "~/dev", "--list"]) == Order { wish: .List, start: "~/dev" }
+    assert read_order(["--list", "--look-in", "~/dev"]) == Order { wish: .List, start: "~/dev" }
+    assert read_order(["--video", "a.gif", "--look-in", "x"]) == Order { wish: .Video { file: "a.gif" }, start: "x" }
+    assert read_order(["--no-questions", "--list"]) == Order { wish: .List, start: "/", no_questions: true }
+    assert read_order(["--help"]).wish == .Help
+    assert read_order(["--version"]).wish == .Version
+}
+
+test "a typing mistake is pointed out instead of guessed at" {
+    assert read_order(["--lsit"]).wish == .Unclear { problem: "I don't know what \"--lsit\" means." }
+    assert read_order(["--look-in"]).wish is .Unclear { .. }
+    assert read_order(["--list", "--video"]).wish is .Unclear { .. }
+}

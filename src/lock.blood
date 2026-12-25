@@ -1,0 +1,105 @@
+/// The app locks itself before it looks into a single folder.
+///
+/// A program can ask macOS to take rights away from it, and macOS does not give them back while the
+/// program runs. From then on macOS refuses to let this app open your files, change, move or delete
+/// anything, go online, start or stop other programs, or give orders to other apps. It can still list
+/// folders and see how big things are.
+///
+/// Blood checks the code before it becomes an app. This lock works while the app is running, and it
+/// holds for all of it, also for the parts that Blood cannot check.
+///
+/// Most of it is a list of what is forbidden, so something can be missing. A list of what is allowed
+/// would be tighter. But a window needs a great many things from macOS, and other things in every
+/// version, so with such a list the app might not even open on some Macs.
+///
+/// Apple calls this function outdated and suggests its App Sandbox instead. That one would let this app
+/// change everything in Movies, and it gives every app a folder of its own to write in. This is tighter.
+namespace filling
+
+/// All that the app can still make once it is locked. It can never change a file that already exists.
+@derive(Eq, Show)
+pub enum MayMake {
+    Nothing
+    /// The one file that was asked for.
+    File { path: str }
+    /// Files called "What's filling my Mac.gif", "What's filling my Mac 2.gif" and so on, in here.
+    OwnVideos { folder: str }
+}
+
+/// These parts of macOS work for any app that asks, and the lock does not hold for them.
+const GET_AROUND_IT: Vec<str> = [
+    // Downloads things in the background.
+    "com.apple.nsurlsessiond",
+    // Looks up internet addresses.
+    "com.apple.dnssd.service",
+    // Check certificates, and go online for that.
+    "com.apple.trustd",
+    "com.apple.trustd.agent",
+    // Looks inside a file to make a small picture of it.
+    "com.apple.quicklook.ThumbnailsAgent",
+    // Ejects disks.
+    "com.apple.DiskArbitration.diskarbitrationd",
+]
+
+/// macOS points at an explanation when it does not understand the rules. We only care that it failed.
+@derive(Copy)
+@repr(C)
+struct Explanation { _address: u64 = 0 }
+
+pub shareable extern service MacLock {
+    fn lock(rules: std.ffi.CStr, kind: u64, mut why: Explanation) -> i32 fails { std.os.Errno } = "sandbox_init";
+}
+
+/// Locks the app for good. Says whether that worked.
+pub fn lock(may: MayMake, app: str) -> bool needs { MacLock } {
+    provide { std.mem.Arena } {
+        try {
+            let why = Explanation {}
+            MacLock.lock(std.ffi.CStr.from_str(rules(may, app))?, 0, mut why)?
+            true
+        } catch { std.Malformed { .. } => false, std.os.Errno { .. } => false }
+    }
+}
+
+/// The rules, in the language that macOS has for them. Where two rules disagree, the last one wins.
+///
+/// `app` is where this app is. It can be empty when nobody knows.
+pub fn rules(may: MayMake, app: str) -> str {
+    let text = "(version 1)(allow default)"
+    text.push("(deny file-write* network* process-exec* process-fork job-creation appleevent-send lsopen)")
+    // Settings are files too, and macOS writes them for an app.
+    text.push("(deny user-preference-write)")
+    // It may stop itself, but no other program.
+    text.push("(deny signal)(allow signal (target self))")
+    for name in GET_AROUND_IT { text.push("(deny mach-lookup (global-name \"$name\"))") }
+
+    // It can open the files that belong to macOS, such as the letters it writes with, and its own. All
+    // others stay closed, also the notes that macOS keeps with a file ("xattr"), such as the website
+    // it came from.
+    text.push("(deny file-read-data file-read-xattr (vnode-type REGULAR-FILE))")
+    let known = "(subpath \"/System\")(subpath \"/Library\")(subpath \"/usr/lib\")(subpath \"/usr/share\")"
+    known.push("(subpath \"/private/etc\")(subpath \"/private/var/db\")")
+    if !app.is_empty() { known.push("(subpath ${quoted(app)})") }
+    text.push("(allow file-read-data file-read-xattr $known)")
+
+    // Making a file and filling it is one right. Changing a file that is already there is another, and
+    // the app never gets that one.
+    match may {
+        .Nothing => ()
+        .File { path } => text.push("(allow file-write-create (require-all (vnode-type REGULAR-FILE) (literal ${quoted(path)})))")
+        .OwnVideos { folder } => {
+            let named = "(regex #\"/$TITLE( [0-9]+)?[.]gif$$\")"
+            text.push("(allow file-write-create (require-all (vnode-type REGULAR-FILE) (subpath ${quoted(folder)}) $named))")
+        }
+    }
+    text
+}
+
+/// A path between quotes, with anything that would end the quotes early made harmless.
+fn quoted(path: str) -> str { "\"${path.replace("\\", "\\\\").replace("\"", "\\\"")}\"" }
+
+/// Where this app is: the whole .app, or only the program when it is not in one.
+pub fn own_place(program: str) -> str {
+    let inside = program.find(".app/Contents/MacOS/") catch { NotFound {} => return program.clone() }
+    program[0..inside + ".app".len()].clone()
+}

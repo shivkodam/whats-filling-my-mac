@@ -1,0 +1,89 @@
+namespace filling
+
+fn job(t: Tree, id: u32) -> Job { Job { id, path: t.path(id) } }
+
+/// A made-up Mac:
+///   /            1 kB of small files
+///   /Users       a 50 MB film, plus /Users/ana with 3 kB
+///   /Library     macOS says no
+fn made_up() -> Tree {
+    let t = Tree.new("/")
+    t.busy = 3
+    t.add(job(t, 0), Listing { folders: ["Users", "Library"], small_bytes: 1_000, small_files: 2 })
+    t.add(job(t, 1), Listing { folders: ["ana"], big: [BigFile { name: "film.mov", bytes: 50_000_000 }] })
+    t.give_up(job(t, 2), .Private)
+    t.busy = 1
+    t.add(job(t, 3), Listing { small_bytes: 3_000, small_files: 1 })
+    t.todo.clear()
+    t
+}
+
+test "a folder's size includes everything inside it, however deep" {
+    let t = made_up()
+    assert t.folders[3].bytes == 3_000
+    assert t.folders[1].bytes == 50_003_000
+    assert t.folders[0].bytes == 50_004_000
+    assert t.files == 4
+}
+
+test "a private folder is noted and adds nothing" {
+    let t = made_up()
+    assert t.folders[2].status == .Private
+    assert t.folders[2].bytes == 0
+    assert t.private_folders == 1
+}
+
+test "paths are worked out from the start of the search" {
+    let t = made_up()
+    assert t.path(0) == "/"
+    assert t.path(1) == "/Users"
+    assert t.path(3) == "/Users/ana"
+    assert join("/Users/ana", "Music") == "/Users/ana/Music"
+}
+
+test "one file with two names is counted once" {
+    let t = Tree.new("/x")
+    t.busy = 1
+    let same = FileId { disk: 1, number: 77 }
+    t.add(job(t, 0), Listing {
+        big: [
+            BigFile { name: "a.bin", bytes: 30_000_000, twin: .Some(same) }
+            BigFile { name: "b.bin", bytes: 30_000_000, twin: .Some(same) }
+        ]
+        twins: [
+            Twin { id: FileId { disk: 1, number: 5 }, bytes: 400 }
+            Twin { id: FileId { disk: 1, number: 5 }, bytes: 400 }
+            Twin { id: FileId { disk: 2, number: 5 }, bytes: 7 }
+        ]
+    })
+    assert t.folders[0].bytes == 30_000_407
+    assert t.big.len() == 1
+    assert t.files == 3
+}
+
+test "folders to stay out of are written down but never handed to a helper" {
+    let t = Tree.new("/Users/ana", 0, ["/Users/ana/Documents"])
+    let .Look { job: first } = t.next() else { assert false; return }
+    t.add(move first, Listing { folders: ["Documents", "dev"] })
+    let .Look { job: second } = t.next() else { assert false; return }
+    assert second.path == "/Users/ana/dev"
+    assert t.folders[1].status == .LeftOut
+    // One with the same name somewhere else is not special.
+    t.add(move second, Listing { folders: ["Documents"] })
+    let .Look { job: third } = t.next() else { assert false; return }
+    assert third.path == "/Users/ana/dev/Documents"
+    t.add(move third, Listing {})
+    assert t.next() is .Finished
+}
+
+test "helpers wait for each other before saying it is finished" {
+    let t = Tree.new("/x")
+    let .Look { job: first } = t.next() else { assert false; return }
+    assert t.next() is .Wait
+    t.add(move first, Listing { folders: ["y"] })
+    let .Look { job: second } = t.next() else { assert false; return }
+    assert second.path == "/x/y"
+    t.give_up(move second, .Gone)
+    assert t.next() is .Finished
+    assert t.finished()
+}

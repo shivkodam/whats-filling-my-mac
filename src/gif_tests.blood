@@ -1,0 +1,113 @@
+/// Every GIF made here is read back by Blood's own image reader, which has to find exactly the
+/// pictures that went in.
+namespace filling
+
+/// A picture, and how many hundredths of a second it stays up.
+struct Frame { dots: Vec<u8>, hold: u32 }
+
+/// Makes a GIF of these pictures and plays it back.
+///
+/// `gif_next` checks the whole file and says how long each picture is held, but keeps the picture
+/// itself private. So each one is also cut out, read as a GIF of its own, and laid over the last.
+fn there_and_back(w: u64, h: u64, frames: Vec<Frame>) -> Vec<Frame> fails { image.Error } {
+    let g = Gif.new(w, h)
+    let header = g.out.view_of().to_vec()
+    let cuts: Vec<u64> = [g.out.len()]
+    for f in frames {
+        g.add(f.dots, f.hold.to_u16())
+        cuts.push(g.out.len())
+    }
+    let gif = g.finish()
+
+    let back: Vec<Frame> = []
+    let canvas: Vec<u8> = Vec.filled(w * h * 4, 0)
+    let reader = image.gif_open(gif, image.Caps {})?
+    while image.gif_next(gif, mut reader)? is .Some(played) {
+        let i = back.len()
+        let alone = header.clone()
+        for b in gif[cuts[i]..cuts[i + 1]] { alone.push(b) }
+        alone.push(0x3b)
+        let one = image.decode(alone, image.Caps {})?
+        for at in 0..w * h {
+            if one.pixels[at * 4 + 3] == 0 { continue }
+            canvas[at * 4] = one.pixels[at * 4 + 2]
+            canvas[at * 4 + 1] = one.pixels[at * 4 + 1]
+            canvas[at * 4 + 2] = one.pixels[at * 4]
+            canvas[at * 4 + 3] = 255
+        }
+        back.push(Frame { dots: canvas.clone(), hold: played.delay_ms / 10 })
+    }
+    back
+}
+
+/// A picture made by asking for the blue, green and red of each dot.
+fn picture(w: u64, h: u64, color: |u64, u64| -> [u8; 3]) -> Vec<u8> {
+    let dots: Vec<u8> = []
+    for y in 0..h {
+        for x in 0..w {
+            for part in color(x, y) { dots.push(part) }
+            dots.push(255)
+        }
+    }
+    dots
+}
+
+test "every picture comes back exactly, for as long as it was held" {
+    let a = picture(40, 30) { _, _ => [19, 17, 17] }
+    let b = picture(40, 30) { x, y => if y == 7 && x >= 5 && x < 25 { [19, 17, 200] } else { [19, 17, 17] } }
+    // The third is the same as the second, so all it has to do is wait.
+    let back = there_and_back(40, 30, [
+        Frame { dots: a.clone(), hold: 10 }
+        Frame { dots: b.clone(), hold: 150 }
+        Frame { dots: b.clone(), hold: 35 }
+        Frame { dots: a.clone(), hold: 5 }
+    ])?
+    assert [f.hold for f in back] == [10, 150, 35, 5]
+    assert back[0].dots == a && back[1].dots == b && back[2].dots == b && back[3].dots == a
+}
+
+test "a picture with no pattern to it at all still comes back exactly" {
+    // 64 colors in random order fill up the list of runs again and again.
+    let n: u32 = 1
+    let noise: Vec<u8> = []
+    for _ in 0..300 * 200u64 {
+        n = n.wrapping_mul(1_103_515_245).wrapping_add(12_345)
+        noise.push(((n >> 16) % 64).to_u8() * 4)
+    }
+    let dots = picture(300, 200) { x, y => [noise[y * 300 + x], 40, 80] }
+    assert there_and_back(300, 200, [Frame { dots: dots.clone(), hold: 7 }])?[0].dots == dots
+}
+
+test "it does not matter where the last run ends" {
+    for w in 1..700u64 {
+        let dots = picture(w, 1) { x, _ => [(x * 7 % 5 * 40).to_u8(), 0, (x % 3 * 80).to_u8()] }
+        assert there_and_back(w, 1, [Frame { dots: dots.clone(), hold: 1 }])?[0].dots == dots
+    }
+}
+
+test "with too many colors, the common ones stay exact and a close one stands in for each rare one" {
+    // 216 common colors spread evenly, 20 dots of each, then 100 odd ones that appear just once.
+    let common: u64 = 216 * 20
+    let dots = picture(common + 100, 1) { x, _ =>
+        if x < common {
+            let c = x % 216
+            [(c % 6 * 51).to_u8(), (c / 6 % 6 * 51).to_u8(), (c / 36 * 51).to_u8()]
+        } else {
+            [(x * 37 % 256).to_u8(), (x * 101 % 256).to_u8(), (x * 59 % 256).to_u8()]
+        }
+    }
+    let back = there_and_back(common + 100, 1, [Frame { dots: dots.clone(), hold: 1 }])?
+    for i in 0..dots.len() {
+        let off = dots[i].to_i32() - back[0].dots[i].to_i32()
+        assert off == 0 || (i >= common * 4 && off >= -26 && off <= 26)
+    }
+}
+
+test "a still screen costs almost nothing" {
+    let dots = picture(640, 640) { _, _ => [19, 17, 17] }
+    let g = Gif.new(640, 640)
+    g.add(dots, 10)
+    let before = g.out.len()
+    g.add(dots, 10)
+    assert g.out.len() - before < 900
+}

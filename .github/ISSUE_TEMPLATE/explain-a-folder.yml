@@ -1,0 +1,28 @@
+name: Explain a folder
+description: Tell us what a confusing folder is for. You don't need to know any code.
+title: "Folder: "
+labels: ["explain-a-folder"]
+body:
+  - type: input
+    id: folder
+    attributes:
+      label: Where is it?
+      description: Leave out your own name and anything private. "~" stands for your home folder.
+      placeholder: ~/Library/Developer/CoreSimulator
+    validations:
+      required: true
+  - type: input
+    id: meaning
+    attributes:
+      label: What is it for?
+      description: A few plain words that anyone would understand.
+      placeholder: Pretend iPhones, for testing apps
+    validations:
+      required: true
+  - type: textarea
+    id: source
+    attributes:
+      label: How do you know?
+      description: A link to the maker's own page is best.
+    validations:
+      required: true

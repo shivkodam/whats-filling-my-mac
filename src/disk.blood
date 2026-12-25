@@ -1,0 +1,65 @@
+/// The only part of the app that touches the disk.
+///
+/// `Disk` can do exactly two things: list what is in a folder, and say how full the disk is. Adding a
+/// third would give it to `look.blood` as well, so `tools/try-to-cheat.sh` stops when that happens.
+/// The helpers that go through your folders (`look.blood`) are handed `Disk` and a clock, nothing
+/// else, so they have no way to change, move or delete anything. If somebody adds code there that
+/// tries, Blood refuses to build the app.
+namespace filling
+
+/// Files at least this big are shown by name. Smaller ones are added up together.
+pub const BIG_FILE: u64 = 20_000_000
+
+/// A file's number on the disk. Two names with the same number are one file.
+@derive(Copy, Eq, Hash, Show)
+pub struct FileId {
+    pub disk: u64
+    pub number: u64
+}
+
+pub struct BigFile {
+    pub name: str
+    pub bytes: u64
+    /// Set when the file has more than one name.
+    pub twin: Option<FileId> = .None
+}
+
+/// A small file that has more than one name.
+@derive(Copy)
+pub struct Twin {
+    pub id: FileId
+    pub bytes: u64
+}
+
+/// What one look inside one folder finds. Sizes are the space really used on the disk, so an
+/// iCloud file that has not been downloaded counts as nothing.
+pub struct Listing {
+    pub folders: Vec<str> = []
+    pub big: Vec<BigFile> = []
+    pub twins: Vec<Twin> = []
+    pub small_bytes: u64 = 0
+    pub small_files: u64 = 0
+}
+
+@derive(Copy, Eq, Show)
+pub enum CantLook {
+    /// macOS did not allow it.
+    Private
+    /// It disappeared or changed before we got to it.
+    Gone
+    /// Something else went wrong. The path may be too long for macOS, or the disk may be damaged.
+    Failed
+}
+
+@derive(Copy, Eq, Show)
+pub struct Space {
+    pub total: u64 = 0
+    pub free: u64 = 0
+}
+
+pub shareable service Disk {
+    /// What is directly inside the folder at `path`.
+    fn look(path: str) -> Listing fails { CantLook }
+    /// How big the disk is that this folder is on, and how much of it is free.
+    fn space(path: str) -> Space
+}

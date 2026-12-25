@@ -1,0 +1,154 @@
+namespace filling
+
+const SECRET: str = "Divorce papers"
+
+/// A made-up Mac where every name a person chose has SECRET in it.
+fn private_mac() -> Tree {
+    let t = Tree.new("/")
+    t.busy = 5
+    t.add(job(t, 0), Listing { folders: ["Users", "Applications"], big: [BigFile { name: "$SECRET.dmg", bytes: 30_000_000 }] })
+    t.add(job(t, 1), Listing { folders: ["$SECRET ana"], small_bytes: 10, small_files: 1 })
+    t.add(job(t, 2), Listing { folders: ["$SECRET.app"], small_bytes: 40_000_000, small_files: 9 })
+    // Inside the home folder.
+    t.add(job(t, 3), Listing {
+        folders: ["Library", ".git", SECRET, "$SECRET 2"]
+        big: [BigFile { name: "$SECRET.mov", bytes: 900_000_000 }]
+    })
+    t.give_up(job(t, 4), .Private)
+    t.busy = 4
+    t.add(job(t, 5), Listing { folders: ["Caches"], small_bytes: 70, small_files: 7 })
+    t.add(job(t, 6), Listing { small_bytes: 80, small_files: 8 })
+    t.add(job(t, 7), Listing { folders: ["$SECRET inside"], small_bytes: 2_000_000_000, small_files: 5 })
+    t.give_up(job(t, 8), .Private)
+    t.busy = 2
+    t.add(job(t, 9), Listing { small_bytes: 5_000, small_files: 2 })
+    t.add(job(t, 10), Listing { small_bytes: 3_000_000_000, small_files: 5 })
+    t.todo.clear()
+    t
+}
+
+test "no name a person chose is ever in a video" {
+    let t = private_mac()
+    let home = "/Users/$SECRET ana"
+    let space = Space { total: 500_000_000_000, free: 100_000_000_000 }
+    let story = Story {}
+    let real = ""
+    for at in 0..t.folders.len().to_u32() {
+        real.push("${t.picture(at, home, space)}")
+        story.remember(t.picture(at, home, space))
+    }
+    // The names are there to begin with, or this would prove nothing.
+    assert real.contains("$SECRET.mov") && real.contains("$SECRET 2") && real.contains("$SECRET.app")
+
+    t.took = 5_000_000_000
+    let film = "${storyboard(story, t, home, space)}"
+    assert !film.contains(SECRET)
+    assert !film.contains("ana")
+    // The ones that are the same on every Mac are still there, and so is what they mean.
+    for name in ["Users", "Library", "Applications", ".git", "Your home folder"] { assert film.contains(name) }
+}
+
+test "a search that began in a folder of your own does not show its name" {
+    let t = Tree.new("/Users/ana/$SECRET")
+    t.busy = 1
+    t.add(job(t, 0), Listing { small_bytes: 10, small_files: 1 })
+    t.todo.clear()
+    let p = t.picture(0, "/Users/ana", Space {})
+    assert p.trail[0].name == "/Users/ana/$SECRET"
+    assert !"${p.cover()}".contains(SECRET)
+}
+
+test "how long a covered name was does not show either" {
+    let t = Tree.new("/x")
+    t.busy = 1
+    t.add(job(t, 0), Listing { big: [
+        BigFile { name: "a", bytes: 5 }
+        BigFile { name: "a much, much longer name", bytes: 4 }
+    ] })
+    let p = t.picture(0, "", Space {}).cover()
+    assert p.rows[0].name == "" && p.rows[1].name == ""
+}
+
+/// A search where another file turns up every so many hundredths of a second.
+fn steady(every: u64, count: u64) -> (Story, Tree) {
+    let s = Story {}
+    for i in 1..count + 1 { s.remember(Picture { files: i, took: i * every * HUNDREDTH }) }
+    let t = Tree.new("/x")
+    t.busy = 1
+    t.add(job(t, 0), Listing {})
+    t.took = every * count * HUNDREDTH
+    (move s, move t)
+}
+
+test "a quick search is shown at its real speed" {
+    let (s, t) = steady(5, 100)
+    let shots = replay(s, t.took / HUNDREDTH)
+    let long: u64 = 0
+    for shot in shots { assert shot.speed == 1; long += shot.hold }
+    // The first picture comes in a tenth of a second late, because at first there is nothing to see.
+    assert long == 490
+    assert shots[0].picture.files == 2
+}
+
+test "a slow search is sped up to fit, and says by how much" {
+    let (s, t) = steady(20, 300)
+    let shots = replay(s, t.took / HUNDREDTH)
+    let long: u64 = 0
+    for shot in shots { assert shot.speed == 8; long += shot.hold }
+    assert long > 700 && long <= LONGEST_REPLAY
+    // Each picture is the one that was really there at that moment.
+    for i in 1..shots.len() { assert shots[i].picture.files > shots[i - 1].picture.files }
+}
+
+test "while nothing happens, the last picture stays up" {
+    let s = Story {}
+    s.remember(Picture { files: 1, took: 5 * HUNDREDTH })
+    s.remember(Picture { files: 2, took: 205 * HUNDREDTH })
+    let shots = replay(s, 300)
+    assert [shot.hold for shot in shots] == [200, 90]
+}
+
+test "a very long search does not fill up the memory" {
+    let (s, _) = steady(5, 50_000)
+    assert s.moments.len() <= MOST_MOMENTS
+    assert s.moments.len() >= MOST_MOMENTS / 2
+    assert s.moments[s.moments.len() - 1].files > 49_000
+    // What it did keep is spread evenly over the whole search.
+    let gap = s.moments[1].files - s.moments[0].files
+    for i in 1..s.moments.len() { assert s.moments[i].files - s.moments[i - 1].files == gap }
+}
+
+test "the video walks into the biggest folder, as long as it is worth it" {
+    let t = private_mac()
+    let shots = storyboard(Story {}, t, "/Users/$SECRET ana", Space {})
+    // The top, then Users, home, the biggest folder there and the one inside it, then the result.
+    assert [s.picture.at for s in shots] == [0, 0, 1, 1, 3, 3, 7, 7, 10, 0]
+    // The folder that is about to be opened is the one that lights up.
+    assert [s.pressed ?? 0 for s in shots] == [0, 1, 0, 3, 0, 7, 0, 10, 0, 0]
+    assert shots[shots.len() - 1].ending
+}
+
+test "the video does not bother with a folder that holds less than a tenth" {
+    let t = Tree.new("/x")
+    t.busy = 2
+    t.add(job(t, 0), Listing { folders: ["small"], small_bytes: 1_000, small_files: 3 })
+    t.add(job(t, 1), Listing { small_bytes: 100, small_files: 1 })
+    assert t.worth_opening(0, "") is .None
+    t.folders[1].bytes = 111
+    t.folders[0].bytes = 1_110
+    t.folders[0].small_bytes = 50
+    assert t.worth_opening(0, "") is .Some(1)
+    // A big file is not a folder, however big it is.
+    let u = Tree.new("/x")
+    u.busy = 1
+    u.add(job(u, 0), Listing { big: [BigFile { name: "film.mov", bytes: 5 }] })
+    assert u.worth_opening(0, "") is .None
+}
+
+test "the video does not hide that most of the disk is out of sight" {
+    let t = private_mac()
+    let shots = storyboard(Story {}, t, "/Users/$SECRET ana", Space { total: 500_000_000_000, free: 100_000_000_000 })
+    assert shots[0].picture.rows[0].name == "Out of sight"
+    // It still walks into the biggest real folder.
+    assert shots[1].pressed == .Some(1)
+}

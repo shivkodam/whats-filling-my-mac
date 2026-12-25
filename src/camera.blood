@@ -1,0 +1,98 @@
+/// Films the story of a search.
+///
+/// It never looks at your screen. It draws a small window of its own where nobody can see it, and
+/// every picture of that window goes into the GIF.
+namespace filling
+
+/// Where people can get the app. This is on the last picture of every video.
+const HOME_PAGE: str = "github.com/shivkodam/whats-filling-my-mac"
+
+/// The video is a square, which looks right wherever it is posted.
+const FILM_SIZE: f32 = 640.0
+
+pub struct Camera {
+    studio: ui.Window
+    scene: ui.Scene<Msg>
+    gif: Gif
+    dots: Vec<u8>
+    /// How many pictures it has taken.
+    pub taken: u64 = 0
+}
+
+pub fn Camera.open() -> Camera needs { ui.WindowHost } {
+    // Two dots for every point, so that the letters are sharp.
+    let studio = ui.Window.open(FILM_SIZE, FILM_SIZE, "", .Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x })
+    let scene = ui.Scene.open<Msg>(256, FILM_SIZE, FILM_SIZE)
+    scene.prefer(.Instant)
+    let dots = studio.pixel_size()
+    Camera {
+        gif: Gif.new(dots.w.to_u64(), dots.h.to_u64())
+        dots: Vec.filled(dots.byte_len(), 0)
+        studio: move studio
+        scene: move scene
+    }
+}
+
+pub fn Camera.take(mut c: Camera, shot: Shot) needs { ui.WindowHost } {
+    c.scene.invalidate()
+    // `step_host_with` measures every word with the Mac's own fonts, so nothing is cut short.
+    let kind = c.scene.step_host_with(shot, mut c.studio, { shot, mut v => draw_shot(shot, mut v) })
+    let _ = c.studio.present_offscreen(mut c.scene, kind, false)
+    let _ = c.studio.read_pixels(mut c.dots)
+    c.gif.add(c.dots, shot.hold.to_u16())
+    c.taken += 1
+}
+
+pub fn Camera.finish(move c: Camera) -> Vec<u8> needs { ui.WindowHost } {
+    c.studio.close()
+    c.gif.finish()
+}
+
+fn draw_shot(shot: Shot, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let page = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(24.0) })
+    v.col("page", ui.Box { h: .Fill, gap: 14.0, style: page }) { mut v =>
+        if shot.ending { draw_ending(shot.picture, t, mut v); return }
+        draw_disk(shot.picture.space, t, mut v)
+        draw_trail(shot.picture, t, mut v)
+        draw_rows(shot.picture, shot.pressed, t, mut v)
+        draw_score(shot, t, mut v)
+    }
+}
+
+/// How many files and how long, big enough to read on a phone.
+fn draw_score(shot: Shot, t: ui.Theme, mut v: ui.View<Msg>) {
+    let p = shot.picture
+    let left = v.style(ui.Style { font: ui.Font.sized(28.0, ui.FACE_SEMIBOLD) })
+    let right = v.style(ui.Style { font: ui.Font.aligned(28.0, ui.FACE_SEMIBOLD, .Right) })
+    let left_small = v.style(ui.Style { color: .Some(t.muted) })
+    let right_small = v.style(ui.Style { font: ui.Font.aligned(13.0, ui.FACE_REGULAR, .Right), color: .Some(t.muted) })
+    let pace = if shot.speed > 1 { "shown ${shot.speed} times faster" } else if p.finished { "start to finish" } else { "real speed" }
+    v.row("score", ui.Box {}) { mut v =>
+        v.col("files", ui.Box { gap: 1.0 }) { mut v =>
+            v.text_box("count", commas(p.files), .Fill, .Fixed(34.0), left)
+            v.text_box("word", if p.finished { "files looked at" } else { "files so far" }, .Fill, .Fixed(17.0), left_small)
+        }
+        v.col("time", ui.Box { gap: 1.0 }) { mut v =>
+            v.text_box("clock", stopwatch(p.took), .Fill, .Fixed(34.0), right)
+            v.text_box("pace", pace, .Fill, .Fixed(17.0), right_small)
+        }
+    }
+}
+
+fn draw_ending(p: Picture, t: ui.Theme, mut v: ui.View<Msg>) {
+    let big = v.style(ui.Style { font: ui.Font.aligned(46.0, ui.FACE_SEMIBOLD, .Center) })
+    let ask = v.style(ui.Style { font: ui.Font.aligned(20.0, ui.FACE_SEMIBOLD, .Center) })
+    let link = v.style(ui.Style { font: ui.Font.aligned(17.0, ui.FACE_MEDIUM, .Center), color: .Some(ui.Color.from_rgb(BLUE, 1.0)) })
+    let small = v.style(ui.Style { font: ui.Font.aligned(13.0, ui.FACE_REGULAR, .Center), color: .Some(t.muted) })
+    v.col("ending", ui.Box { h: .Fill, justify: .Center, gap: 6.0 }) { mut v =>
+        v.text_box("files", counted(p.files, "file", "files"), .Fill, .Fixed(56.0), big)
+        v.text_box("time", "in ${how_long(p.took)}", .Fill, .Fixed(56.0), big)
+        v.rect("gap", ui.Box { h: .Fixed(34.0) })
+        v.text_box("ask", "What's filling your Mac?", .Fill, .Fixed(28.0), ask)
+        v.text_box("link", HOME_PAGE, .Fill, .Fixed(26.0), link)
+        v.rect("gap 2", ui.Box { h: .Fixed(34.0) })
+        v.text_box("free", "Free and open source. It only looks, it never deletes.", .Fill, .Fixed(18.0), small)
+        v.text_box("blood", "Made with Blood, a new programming language.", .Fill, .Fixed(18.0), small)
+    }
+}

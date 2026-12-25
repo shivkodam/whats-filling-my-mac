@@ -1,0 +1,255 @@
+/// The whole app, run against a Mac that does not exist.
+namespace filling
+
+layer Disk.Pretend: Disk {
+    fn look(path: str) -> Listing fails { CantLook } {
+        match path {
+            "/" => Listing { folders: ["Users", "Library"], small_bytes: 1_000, small_files: 2 }
+            "/Users" => Listing { folders: ["ana"], big: [BigFile { name: "film.mov", bytes: 50_000_000 }] }
+            "/Users/ana" => Listing { small_bytes: 3_000, small_files: 1 }
+            "/Library" => fail .Private
+            _ => fail .Gone
+        }
+    }
+    fn space(_path: str) -> Space { Space { total: 500_000_000_000, free: 25_000_000_000 } }
+}
+
+test "clicking goes in and out of folders, and Show in Finder points at the right thing" {
+    provide { Disk.Pretend, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
+        let tree = std.sync.Mutex.new(Tree.new("/"))
+        let bell = std.sync.Channel.unbounded<()>()
+        let s = Screen { picture: tree.with { mut t => t.picture(0, "/Users/ana", Disk.space("/")) } }
+        assert s.picture.rows.is_empty()
+        assert status(s) == ("Looking... 0 files", "less than 0.1 seconds so far")
+
+        help_out(tree)
+        act(mut s, .Refresh, tree, bell, "/Users/ana")
+        assert names(s.picture) == "Out of sight, Users, 2 small files, Library"
+        assert status(s) == ("4 files in less than 0.1 seconds", "Could not look inside 1 folder.")
+
+        act(mut s, .Open { id: 1 }, tree, bell, "/Users/ana")
+        assert names(s.picture) == "film.mov, ana"
+        act(mut s, .ShowFile { ix: 0 }, tree, bell, "/Users/ana")
+        assert ui.desktop.MemoryDesktopCtrl.revealed_files() == ["/Users/film.mov"]
+
+        act(mut s, .Open { id: 0 }, tree, bell, "/Users/ana")
+        assert s.picture.path == "/"
+
+        ui.desktop.MemoryDesktopCtrl.set_next_error(.Some(.Failed { message: "gone" }))
+        act(mut s, .ShowFile { ix: 0 }, tree, bell, "/Users/ana")
+        assert status(s).0 == "Finder could not show that"
+        act(mut s, .Open { id: 1 }, tree, bell, "/Users/ana")
+        assert status(s).0 == "4 files in less than 0.1 seconds"
+        bell.release()
+        let _ = std.sync.Mutex.into_inner(move tree)
+    }
+}
+
+test "Show in Finder opens the folder on show, even one that Finder hides" {
+    provide { Disk.Pretend, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
+        let t = Tree.new("/Users/ana/.hidden")
+        t.busy = 2
+        t.add(job(t, 0), Listing {
+            folders: ["old"], small_bytes: 900_000_000, small_files: 9
+            big: [BigFile { name: "film.mov", bytes: 50_000_000 }]
+        })
+        t.add(job(t, 1), Listing { small_bytes: 40_000_000, small_files: 1 })
+        let tree = std.sync.Mutex.new(move t)
+        let bell = std.sync.Channel.unbounded<()>()
+        let s = Screen {}
+        act(mut s, .ShowFolder, tree, bell, "")
+        // The film has been deleted since it was measured, so Finder is pointed at the next thing.
+        ui.desktop.MemoryDesktopCtrl.set_next_error(.Some(.Failed { message: "gone" }))
+        act(mut s, .ShowFolder, tree, bell, "")
+        assert s.news == .Nothing
+        // Nothing big in here, so Finder gets the folder itself.
+        s.picture.at = 1
+        act(mut s, .ShowFolder, tree, bell, "")
+        // It works just the same while names are covered up.
+        act(mut s, .HideNames, tree, bell, "")
+        assert s.picture.path == ""
+        act(mut s, .ShowFolder, tree, bell, "")
+        assert ui.desktop.MemoryDesktopCtrl.revealed_files() == [
+            "/Users/ana/.hidden/film.mov", "/Users/ana/.hidden/old", "/Users/ana/.hidden/old", "/Users/ana/.hidden/old"
+        ]
+        bell.release()
+        let _ = std.sync.Mutex.into_inner(move tree)
+    }
+}
+
+test "hidden names stay hidden while you click around, until you ask for them back" {
+    provide { Disk.Pretend, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
+        let tree = std.sync.Mutex.new(Tree.new("/"))
+        let bell = std.sync.Channel.unbounded<()>()
+        let s = Screen {}
+        act(mut s, .HideNames, tree, bell, "/Users/ana")
+        help_out(tree)
+        act(mut s, .Refresh, tree, bell, "/Users/ana")
+        assert names(s.picture) == "Out of sight, Users, 2 small files, Library"
+        act(mut s, .Open { id: 1 }, tree, bell, "/Users/ana")
+        assert names(s.picture) == ", "
+        act(mut s, .HideNames, tree, bell, "/Users/ana")
+        assert names(s.picture) == "film.mov, ana"
+        bell.release()
+        let _ = std.sync.Mutex.into_inner(move tree)
+    }
+}
+
+test "looking again starts from nothing, and wakes the helpers" {
+    provide { Disk.Pretend, std.sys.Clock.Test, ui.desktop.Host.Memory } {
+        let tree = std.sync.Mutex.new(Tree.new("/", std.sys.Clock.now()))
+        let bell = std.sync.Channel.unbounded<()>()
+        let s = Screen {}
+        help_out(tree)
+        act(mut s, .Refresh, tree, bell, "")
+        act(mut s, .Open { id: 1 }, tree, bell, "")
+        assert s.picture.finished && s.story.moments.len() == 1
+
+        std.sys.Clock.Test.advance(std.time.millis(90_000))
+        act(mut s, .LookAgain, tree, bell, "")
+        assert !s.picture.finished
+        assert s.picture.at == 0 && s.picture.files == 0
+        assert s.story.moments.is_empty()
+        assert bell.len() == HELPERS
+
+        std.sys.Clock.Test.advance(std.time.millis(3_000))
+        help_out(tree)
+        act(mut s, .Refresh, tree, bell, "")
+        // Only the second search counts, not the minute and a half in between.
+        assert status(s).0 == "4 files in 3.0 seconds"
+        bell.release()
+        let _ = std.sync.Mutex.into_inner(move tree)
+    }
+}
+
+test "looking again stays out of the same folders" {
+    provide { Disk.Pretend, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
+        let tree = std.sync.Mutex.new(Tree.new("/", 0, ["/Users"]))
+        let bell = std.sync.Channel.unbounded<()>()
+        let s = Screen {}
+        act(mut s, .LookAgain, tree, bell, "")
+        help_out(tree)
+        bell.release()
+        let done = std.sync.Mutex.into_inner(move tree)
+        assert done.finished()
+        assert [f.name.clone() for f in done.folders if f.status == .LeftOut] == ["Users"]
+    }
+}
+
+test "a video is made once, however often the button is pressed" {
+    provide { Disk.Pretend, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
+        let tree = std.sync.Mutex.new(Tree.new("/"))
+        let bell = std.sync.Channel.unbounded<()>()
+        let s = Screen {}
+        help_out(tree)
+        act(mut s, .Refresh, tree, bell, "/Users/ana")
+        act(mut s, .MakeVideo, tree, bell, "/Users/ana")
+        assert status(s) == ("Making your video... 0%", "Personal names are covered up.")
+        let pictures = s.shots.len()
+        s.news = .Filming { percent: 40 }
+        act(mut s, .MakeVideo, tree, bell, "/Users/ana")
+        act(mut s, .Open { id: 1 }, tree, bell, "/Users/ana")
+        assert s.shots.len() == pictures && pictures > 0
+        assert status(s).0 == "Making your video... 40%"
+        bell.release()
+        let _ = std.sync.Mutex.into_inner(move tree)
+    }
+}
+
+test "it says so when macOS keeps it waiting" {
+    provide { Disk.Pretend, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
+        let tree = std.sync.Mutex.new(Tree.new("/"))
+        let bell = std.sync.Channel.unbounded<()>()
+        let s = Screen {}
+        for _ in 0..LONG_QUIET { act(mut s, .Refresh, tree, bell, "") }
+        assert status(s) == ("Waiting for macOS", "If it is asking for permission, either answer is fine.")
+        bell.release()
+        let _ = std.sync.Mutex.into_inner(move tree)
+    }
+}
+
+/// A big made-up disk: five folders in every folder, five levels deep, 100 bytes in each.
+layer Disk.Bushy: Disk {
+    fn look(path: str) -> Listing fails { CantLook } {
+        let found = Listing { small_bytes: 100, small_files: 1 }
+        if path.split("/").len() <= 5 { for i in 0..5u64 { found.folders.push("f$i") } }
+        move found
+    }
+    fn space(_path: str) -> Space { Space {} }
+}
+
+test "four helpers at once find exactly what one finds alone" {
+    provide { Disk.Bushy, std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let alone = std.sync.Mutex.new(Tree.new("/x"))
+        help_out(alone)
+        let one = std.sync.Mutex.into_inner(move alone)
+        assert one.folders.len() == 781
+        assert one.folders[0].bytes == 78_100
+
+        let shared = std.sync.Mutex.new(Tree.new("/x"))
+        std.tasks.for_n_unordered(4, 4) { _ => help_out(shared) }
+        let four = std.sync.Mutex.into_inner(move shared)
+        assert four.folders.len() == one.folders.len()
+        assert four.folders[0].bytes == one.folders[0].bytes
+        assert four.files == one.files
+        assert four.finished()
+    }
+}
+
+/// Keeps a note of what the window asked for when something was pressed.
+struct Pressed {
+    screen: Screen
+    asked: Vec<Msg> = []
+}
+
+fn press(mut w: ui.Scene<Msg>, mut p: Pressed, x: f32, y: f32) {
+    for step in [ui.Input.Move { x, y }, ui.Input.Down { x, y }, ui.Input.Up { x, y }] {
+        w.input_with(mut p, step, { p, mut v => draw(p.screen, mut v) }, { mut p, move m, move c => { p.asked.push(m); move c } })
+    }
+}
+
+test "pressing the mouse on a row, the trail or the button asks for the right thing" {
+    let p = Pressed { screen: Screen { picture: made_up().picture(1, "/Users/ana", Space {}) } }
+    let w = ui.Scene.open<Msg>(256, 760.0, 720.0)
+    w.prefer(.Instant)
+    let _ = w.step_with(p, mut ui.FakeShell {}, ui.OutlineText {}, { p, mut v => draw(p.screen, mut v) })
+
+    press(mut w, mut p, 380.0, 147.0)
+    assert p.asked == [Msg.ShowFile { ix: 0 }]
+    press(mut w, mut p, 380.0, 197.0)
+    assert p.asked[1] == .Open { id: 3 }
+    press(mut w, mut p, 50.0, 96.0)
+    assert p.asked[2] == .Open { id: 0 }
+    press(mut w, mut p, 690.0, 683.0)
+    assert p.asked[3] == .ShowFolder
+    press(mut w, mut p, 380.0, 500.0)
+    assert p.asked.len() == 4
+}
+
+test "with names covered up, everything can still be clicked" {
+    let p = Pressed { screen: Screen { hide: true, picture: Picture {
+        trail: [Step { id: 0, name: "This Mac" }, Step { id: 7, name: "" }, Step { id: 8, name: "" }]
+        rows: [Row { kind: .Folder { id: 9 }, name: "", bytes: 5 }, Row { kind: .File { ix: 2 }, name: "", bytes: 4 }]
+    } } }
+    let w = ui.Scene.open<Msg>(256, 760.0, 720.0)
+    w.prefer(.Instant)
+    let _ = w.step_with(p, mut ui.FakeShell {}, ui.OutlineText {}, { p, mut v => draw(p.screen, mut v) })
+    press(mut w, mut p, 50.0, 96.0)
+    press(mut w, mut p, 146.0, 96.0)
+    // The last step is where we already are, so it goes nowhere.
+    press(mut w, mut p, 222.0, 96.0)
+    press(mut w, mut p, 380.0, 147.0)
+    press(mut w, mut p, 380.0, 197.0)
+    assert p.asked == [Msg.Open { id: 0 }, Msg.Open { id: 7 }, Msg.Open { id: 9 }, Msg.ShowFile { ix: 2 }]
+}
+
+test "a private folder cannot be opened" {
+    let p = Pressed { screen: Screen { picture: made_up().picture(0, "/Users/ana", Space {}) } }
+    let w = ui.Scene.open<Msg>(256, 760.0, 720.0)
+    w.prefer(.Instant)
+    let _ = w.step_with(p, mut ui.FakeShell {}, ui.OutlineText {}, { p, mut v => draw(p.screen, mut v) })
+    press(mut w, mut p, 380.0, 247.0)
+    assert p.asked.is_empty()
+    press(mut w, mut p, 380.0, 147.0)
+    assert p.asked == [Msg.Open { id: 1 }]
+}

@@ -1,0 +1,45 @@
+/// The camera, with the Mac's own fonts and graphics but nothing on the screen.
+namespace filling
+
+test "the video has room for every word, and something to see" {
+    provide { ui.WindowHost } {
+        let camera = Camera.open()
+        // Some computers that only run tests have no graphics to film with.
+        if !camera.studio.is_open() { return }
+        let place = Step { id: 0, name: "This Mac", common: true }
+        let totals: [u64; 3] = [1_700_000_000, 382_000_000_000, 1_000_000]
+        for bytes in totals {
+            camera.take(Shot { picture: Picture { trail: [place.clone()], bytes }, hold: 10 })
+            let trail = ui.Id.root().child("page").child("trail")
+            let .Some(here) = camera.scene.rect_of(trail.child("here")) else { assert false; return }
+            let .Some(total) = camera.scene.rect_of(trail.child("total")) else { assert false; return }
+            assert here.w >= camera.studio.measure_text("This Mac", 13.0, ui.FACE_SEMIBOLD, "")
+            assert total.w >= camera.studio.measure_text(size(bytes), 15.0, ui.FACE_SEMIBOLD, "")
+        }
+        // Not one flat color from corner to corner.
+        let first = camera.dots.slice(0, 4)
+        let different = false
+        for i in 0..camera.dots.len() / 4 { if camera.dots.slice(i * 4, i * 4 + 4) != first { different = true; break } }
+        assert different
+        assert camera.taken == 3
+        let _ = camera.finish()
+    }
+}
+
+test "the folder that is about to be opened lights up" {
+    provide { ui.WindowHost } {
+        let camera = Camera.open()
+        if !camera.studio.is_open() { return }
+        let p = Picture {
+            trail: [Step { id: 0, name: "This Mac", common: true }]
+            rows: [Row { kind: .Folder { id: 1 }, name: "Users", bytes: 5 }]
+        }
+        camera.take(Shot { picture: p.clone(), hold: 10 })
+        let before = camera.dots.clone()
+        camera.take(Shot { picture: p.clone(), hold: 10, pressed: .Some(2) })
+        assert camera.dots == before
+        camera.take(Shot { picture: p.clone(), hold: 10, pressed: .Some(1) })
+        assert camera.dots != before
+        let _ = camera.finish()
+    }
+}

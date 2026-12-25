@@ -1,0 +1,105 @@
+/// The story of a search, told as a short video.
+///
+/// The app remembers how the search went while it is going on, so you can make a video afterwards
+/// without having pressed "record" first. Names are covered before they get here (`Picture.cover`),
+/// so there is nothing private in this file to leave in by accident.
+namespace filling
+
+/// With more moments than this, every other one is forgotten.
+const MOST_MOMENTS: u64 = 400
+
+/// Times in a video are in hundredths of a second, because that is how a GIF counts.
+const FRAME: u64 = 10
+/// A search that took longer than this is sped up, and the video says so.
+const LONGEST_REPLAY: u64 = 800
+const HUNDREDTH: u64 = 10_000_000
+
+const ROWS_ON_FILM: u64 = 8
+/// How many folders deep the video goes looking for the culprit.
+const DEEPEST: u64 = 4
+
+/// What a search looked like as it went along.
+pub struct Story {
+    pub moments: Vec<Picture> = []
+    /// 1 to keep every moment, 2 to keep every other one, and so on.
+    every: u64 = 1
+    seen: u64 = 0
+}
+
+/// One picture in the video.
+@derive(Show)
+pub struct Shot {
+    pub picture: Picture
+    /// How long it stays up, in hundredths of a second.
+    pub hold: u64
+    /// How many times faster than it really happened.
+    pub speed: u64 = 1
+    /// The folder that is about to be opened.
+    pub pressed: Option<u32> = .None
+    /// The very last picture, with the result in big letters.
+    pub ending: bool = false
+}
+
+pub fn Story.remember(mut s: Story, move p: Picture) {
+    s.seen += 1
+    if s.seen % s.every != 0 { return }
+    s.moments.push(for_film(move p))
+    if s.moments.len() < MOST_MOMENTS { return }
+    let all = std.mem.take(mut s.moments)
+    let keep = false
+    for m in move all {
+        if keep { s.moments.push(move m) }
+        keep = !keep
+    }
+    s.every *= 2
+}
+
+/// The whole video: the search as it happened, a walk into whatever is biggest, and the result.
+pub fn storyboard(story: Story, t: Tree, home: str, space: Space) -> Vec<Shot> {
+    let shots = replay(story, t.took / HUNDREDTH)
+    shots.push(Shot { picture: for_film(t.picture(0, home, space)), hold: 150 })
+    let at: u32 = 0
+    for _ in 0..DEEPEST {
+        let .Some(inside) = t.worth_opening(at, home) else { break }
+        shots.push(Shot { picture: for_film(t.picture(at, home, space)), hold: 35, pressed: .Some(inside) })
+        shots.push(Shot { picture: for_film(t.picture(inside, home, space)), hold: 130 })
+        at = inside
+    }
+    shots.push(Shot { picture: for_film(t.picture(0, home, space)), hold: 350, ending: true })
+    shots
+}
+
+/// The search, played back ten pictures a second. `took` is in hundredths of a second.
+fn replay(story: Story, took: u64) -> Vec<Shot> {
+    let speed = 1 + took / LONGEST_REPLAY
+    let shots: Vec<Shot> = []
+    let next: u64 = 0
+    let shown: u64 = 0
+    let clock: u64 = 0
+    while clock < took {
+        while next < story.moments.len() && story.moments[next].took / HUNDREDTH <= clock { next += 1 }
+        if next > shown {
+            shots.push(Shot { picture: story.moments[next - 1].clone(), hold: FRAME, speed })
+            shown = next
+        } else if shots.len() > 0 {
+            // Nothing new. Leave the last picture up a little longer.
+            let last = shots.len() - 1
+            shots[last].hold += FRAME
+        }
+        clock += FRAME * speed
+    }
+    shots
+}
+
+/// The biggest thing in this folder, if it is a folder too and holds at least a tenth of it all.
+fn Tree.worth_opening(t: Tree, at: u32, home: str) -> Option<u32> {
+    let things = t.things(at, home)
+    if things.is_empty() || things[0].bytes * 10 < t.folders[0].bytes { return .None }
+    if things[0].kind is .Folder { id } { .Some(id) } else { .None }
+}
+
+fn for_film(move p: Picture) -> Picture {
+    let covered = p.cover()
+    covered.rows.truncate(ROWS_ON_FILM)
+    covered
+}

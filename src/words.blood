@@ -1,0 +1,144 @@
+/// Turning numbers and folder names into something a person can read.
+namespace filling
+
+/// A size the way Finder writes it: 1 GB is 1,000,000,000 bytes.
+pub fn size(bytes: u64) -> str {
+    let tenths = (bytes + 50_000_000) / 100_000_000
+    if tenths >= 1_000 {
+        "${commas((bytes + 500_000_000) / 1_000_000_000)} GB"
+    } else if tenths >= 10 {
+        "${tenths / 10}.${tenths % 10} GB"
+    } else if bytes >= 1_000_000 {
+        "${bytes / 1_000_000} MB"
+    } else if bytes >= 1_000 {
+        "${bytes / 1_000} KB"
+    } else {
+        "$bytes bytes"
+    }
+}
+
+/// 1234567 as "1,234,567".
+pub fn commas(n: u64) -> str {
+    if n < 1_000 { return "$n" }
+    let last = n % 1_000
+    let zeros = if last < 10 { "00" } else if last < 100 { "0" } else { "" }
+    "${commas(n / 1_000)},$zeros$last"
+}
+
+/// "1 file", "2 files".
+pub fn counted(n: u64, one: str, many: str) -> str {
+    if n == 1 { "1 $one" } else { "${commas(n)} $many" }
+}
+
+/// How long something took: "1.6 seconds", "51 seconds", "2 minutes 5 seconds". Takes billionths
+/// of a second.
+pub fn how_long(ns: u64) -> str {
+    let tenths = (ns + 50_000_000) / 100_000_000
+    if tenths == 0 { return "less than 0.1 seconds" }
+    if tenths < 100 { return "${tenths / 10}.${tenths % 10} seconds" }
+    let seconds = (ns + 500_000_000) / 1_000_000_000
+    if seconds < 60 { return "$seconds seconds" }
+    let minutes = counted(seconds / 60, "minute", "minutes")
+    if seconds % 60 == 0 { minutes } else { "$minutes ${counted(seconds % 60, "second", "seconds")}" }
+}
+
+/// The same on a stopwatch: "51.2 s".
+pub fn stopwatch(ns: u64) -> str {
+    let tenths = ns / 100_000_000
+    "${commas(tenths / 10)}.${tenths % 10} s"
+}
+
+/// Whether this name is one the app already knows, so that it is the same on everyone's Mac and
+/// gives nothing away. Your home folder has a note too, but its name is your own.
+pub fn is_common(path: str, name: str, home: str) -> bool {
+    path != home && !what_is(path, name, home).is_empty()
+}
+
+/// What a well-known folder is for, in plain words. Empty when there is nothing useful to say.
+///
+/// Folders listed here are also the only ones whose names are shown in a video, so only add names
+/// that say nothing about the person whose Mac it is. Up to 45 characters fit on the screen.
+pub fn what_is(path: str, name: str, home: str) -> str {
+    match path {
+        "/Applications" => return "Your apps"
+        "/Users" => return "Everyone's personal files"
+        "/Users/Shared" => return "Files for everyone who uses this Mac"
+        "/Library" => return "Files that apps and macOS share"
+        "/Library/Application Support" => return "Data your apps keep"
+        "/Library/Caches" => return "Copies kept so apps run faster"
+        "/Library/Developer" => return "Apple's tools for making apps"
+        "/Library/Updates" => return "macOS updates waiting to be installed"
+        "/System" => return "macOS itself"
+        "/System/Volumes" => return "Hidden areas macOS works in"
+        "/System/Volumes/VM" => return "Overflow memory. Restarting your Mac clears it."
+        "/System/Volumes/Preboot" => return "What your Mac needs to start up"
+        "/System/Volumes/Update" => return "Used when macOS updates itself"
+        "/private" => return "Working files macOS keeps out of sight"
+        "/private/var" => return "Records and temporary files of macOS"
+        "/private/var/folders" => return "Temporary files from apps and macOS"
+        "/private/tmp" => return "Temporary files"
+        "/usr" => return "Parts of macOS"
+        "/opt" => return "Extra tools, mostly for coding"
+        "/opt/homebrew" => return "Homebrew, and the tools it installed"
+        _ => ()
+    }
+    match name {
+        // Coding projects
+        "node_modules" => return "Parts a coding project downloaded"
+        ".git" => return "The saved history of a project"
+        "worktrees" => return "Extra copies of projects, made for AI helpers"
+        // AI
+        ".gemini" => return "Google's AI tools, including Antigravity"
+        ".codex" => return "OpenAI's Codex"
+        ".claude" => return "Claude Code"
+        ".t3" => return "T3 Code"
+        ".cursor" => return "Cursor, a code editor with AI"
+        ".ollama" => return "AI models that run on your Mac"
+        ".lmstudio" => return "AI models that run on your Mac"
+        "huggingface" => return "AI models and data, downloaded"
+        // Tools for coding
+        ".cache" => return "Copies kept so tools run faster"
+        ".npm" | ".pnpm-store" | ".yarn" | ".bun" => return "Downloads kept for coding projects"
+        ".gradle" | ".m2" => return "Downloads kept for Java and Android projects"
+        ".cargo" => return "Downloads and tools for Rust projects"
+        ".rustup" => return "The Rust programming language"
+        ".nvm" => return "Versions of Node, which runs JavaScript"
+        ".pyenv" => return "Versions of the Python language"
+        ".android" => return "Android tools, including pretend phones"
+        ".vscode" => return "Add-ons for VS Code"
+        ".colima" => return "Runs Linux inside your Mac, for coding"
+        "com.docker.docker" => return "Docker, and everything it downloaded"
+        // Apple's apps
+        "Photos Library.photoslibrary" => return "Your photos. Tidy them up in the Photos app."
+        _ => ()
+    }
+    if home.is_empty() || !path.starts_with(home) { return "" }
+    match path[home.len()..path.len()] {
+        "" => "Your home folder"
+        "/Desktop" => "What is on your desktop"
+        "/Documents" => "Your documents"
+        "/Downloads" => "Downloads. Old installers pile up here."
+        "/Movies" => "Your videos"
+        "/Music" => "Your music"
+        "/Pictures" => "Your pictures"
+        "/.Trash" => "The Trash. It uses space until you empty it."
+        "/.gemini/antigravity" => "Antigravity, Google's app for coding with AI"
+        "/.gemini/antigravity/brain" => "Notes and pictures from Antigravity's work"
+        "/Library" => "What your apps save: settings, data and caches"
+        "/Library/Application Support" => "Data your apps keep"
+        "/Library/Application Support/MobileSync" => "Backups of your iPhone or iPad"
+        "/Library/Caches" => "Copies kept so apps run faster"
+        "/Library/Containers" => "Data your apps keep, one folder per app"
+        "/Library/Group Containers" => "Data shared between related apps"
+        "/Library/Mail" => "Your email, with attachments"
+        "/Library/Messages" => "Your messages, with the photos in them"
+        "/Library/Mobile Documents" => "iCloud Drive files kept on this Mac"
+        "/Library/Developer" => "Apple's tools for making apps"
+        "/Library/Developer/CoreSimulator" => "Pretend iPhones and iPads, for testing apps"
+        "/Library/Developer/Xcode" => "Apple's app for making apps"
+        "/Library/Developer/Xcode/Archives" => "Finished versions of apps made on this Mac"
+        "/Library/Developer/Xcode/DerivedData" => "Leftovers from Xcode. It can remake them."
+        "/Library/Developer/Xcode/iOS DeviceSupport" => "For testing apps on iPhones you plugged in"
+        _ => ""
+    }
+}

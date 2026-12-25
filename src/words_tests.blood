@@ -1,0 +1,63 @@
+namespace filling
+
+test "sizes read the way Finder writes them" {
+    assert size(0) == "0 bytes"
+    assert size(999) == "999 bytes"
+    assert size(4_096) == "4 KB"
+    assert size(512_000_000) == "512 MB"
+    assert size(949_999_999) == "949 MB"
+    assert size(1_000_000_000) == "1.0 GB"
+    assert size(82_140_000_000) == "82.1 GB"
+    assert size(99_940_000_000) == "99.9 GB"
+    assert size(99_960_000_000) == "100 GB"
+    assert size(494_384_795_648) == "494 GB"
+    assert size(2_000_400_000_000) == "2,000 GB"
+}
+
+test "big counts get commas" {
+    assert commas(7) == "7"
+    assert commas(1_000) == "1,000"
+    assert commas(1_020_003) == "1,020,003"
+    assert commas(987_654_321) == "987,654,321"
+    assert counted(1, "file", "files") == "1 file"
+    assert counted(1_200, "file", "files") == "1,200 files"
+}
+
+test "cryptic folders are explained, ordinary ones are left alone" {
+    assert what_is("/Users/ana", "ana", "/Users/ana") == "Your home folder"
+    assert what_is("/Users/ana/Library", "Library", "/Users/ana") == "What your apps save: settings, data and caches"
+    assert what_is("/Library", "Library", "/Users/ana") == "Files that apps and macOS share"
+    assert what_is("/Users/ana/site/node_modules", "node_modules", "/Users/ana") == "Parts a coding project downloaded"
+    assert what_is("/Users/ana/Library/Application Support/MobileSync", "MobileSync", "/Users/ana") == "Backups of your iPhone or iPad"
+    assert what_is("/Users/ana/Documents", "Documents", "/Users/ana") == "Your documents"
+    // Somebody else's folder that happens to have the same name gets no explanation.
+    assert what_is("/Users/ana/Work/Documents", "Documents", "/Users/ana") == ""
+    assert what_is("/Users/ana/Holiday", "Holiday", "/Users/ana") == ""
+    assert what_is("/Users/anabel/Library", "Library", "/Users/ana") == ""
+    assert what_is("/Users/ana", "ana", "") == ""
+}
+
+test "times read the way a person would say them" {
+    let second: u64 = 1_000_000_000
+    assert how_long(40_000_000) == "less than 0.1 seconds"
+    assert how_long(60_000_000) == "0.1 seconds"
+    assert how_long(1_620_000_000) == "1.6 seconds"
+    assert how_long(9_940_000_000) == "9.9 seconds"
+    assert how_long(9_960_000_000) == "10 seconds"
+    assert how_long(51_400_000_000) == "51 seconds"
+    assert how_long(59_600_000_000) == "1 minute"
+    assert how_long(61 * second) == "1 minute 1 second"
+    assert how_long(125 * second) == "2 minutes 5 seconds"
+    assert how_long(3_600 * second) == "60 minutes"
+    assert stopwatch(51_290_000_000) == "51.2 s"
+    assert stopwatch(1_051_000_000_000) == "1,051.0 s"
+}
+
+test "only names the app already knows count as the same on every Mac" {
+    assert is_common("/Users", "Users", "/Users/ana")
+    assert is_common("/Users/ana/Library", "Library", "/Users/ana")
+    assert is_common("/Users/ana/Secret/.git", ".git", "/Users/ana")
+    assert !is_common("/Users/ana", "ana", "/Users/ana")
+    assert !is_common("/Users/ana/Secret", "Secret", "/Users/ana")
+    assert !is_common("/Users/ana/Secret/Library", "Library", "/Users/ana")
+}

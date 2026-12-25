@@ -1,0 +1,33 @@
+# Runs on every change that somebody proposes: the tests, the attempts to cheat, and a build.
+#
+# GitHub's Macs run macOS 15, the oldest version this app supports. So this also shows that the app still
+# works there, including its window.
+name: check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: anomalyco/blood/.github/actions/setup-blood@0d07ddcf89721ce27cff19f8a346029fc0f28937 # v0.0.22
+      - run: ./make-app.sh --zip
+      - name: The window opens and stays open, and the app can film itself
+        run: |
+          ditto -x -k dist/whats-filling-my-mac.zip "$RUNNER_TEMP/app"
+          program="$RUNNER_TEMP/app/What's Filling My Mac.app/Contents/MacOS/whats-filling-my-mac"
+          "$program" --look-in src &
+          sleep 10
+          kill $!
+          "$program" --look-in src --video "$RUNNER_TEMP/search.gif"
+          file "$RUNNER_TEMP/search.gif" | grep "GIF image data"

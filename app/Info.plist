@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key><string>What's Filling My Mac</string>
+	<key>CFBundleDisplayName</key><string>What's Filling My Mac</string>
+	<key>CFBundleIdentifier</key><string>io.github.shivkodam.whats-filling-my-mac</string>
+	<key>CFBundleExecutable</key><string>whats-filling-my-mac</string>
+	<key>CFBundleIconFile</key><string>AppIcon</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleShortVersionString</key><string>1.0</string>
+	<key>CFBundleVersion</key><string>1</string>
+	<key>LSMinimumSystemVersion</key><string>15.0</string>
+	<key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
+	<key>NSHighResolutionCapable</key><true/>
+	<key>NSDesktopFolderUsageDescription</key><string>To measure how much space your Desktop uses. Nothing is changed or deleted.</string>
+	<key>NSDocumentsFolderUsageDescription</key><string>To measure how much space your Documents use. Nothing is changed or deleted.</string>
+	<key>NSDownloadsFolderUsageDescription</key><string>To measure how much space your Downloads use. Nothing is changed or deleted.</string>
+	<key>NSFileProviderDomainUsageDescription</key><string>To measure how much space your cloud files use on this Mac. Nothing is changed or deleted.</string>
+	<key>NSPhotoLibraryUsageDescription</key><string>To measure how much space your photo library uses. No photo is opened, changed or deleted.</string>
+	<key>NSAppleMusicUsageDescription</key><string>To measure how much space your music library uses. Nothing is changed or deleted.</string>
+	<key>NSAppDataUsageDescription</key><string>To measure how much space your other apps use. Nothing is changed or deleted.</string>
+</dict>
+</plist>

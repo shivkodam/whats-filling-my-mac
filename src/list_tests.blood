@@ -1,0 +1,42 @@
+namespace filling
+
+test "the list has the big things at every depth, and leaves out the small ones" {
+    let t = Tree.new("/")
+    t.busy = 3
+    t.add(job(t, 0), Listing { folders: ["Users", "tiny"], small_bytes: 1_000, small_files: 3 })
+    t.add(job(t, 1), Listing { folders: ["ana"], big: [BigFile { name: "film.mov", bytes: 5_000_000_000 }] })
+    t.give_up(job(t, 2), .Private)
+    t.busy = 1
+    t.stay_out = ["/Users/ana/Documents"]
+    t.add(job(t, 3), Listing { folders: ["node_modules", "Documents", "odd"], big: [BigFile { name: "small.zip", bytes: 21_000_000 }] })
+    t.busy = 2
+    t.add(job(t, 4), Listing { small_bytes: 3_000_000_000, small_files: 40_000 })
+    t.give_up(job(t, 6), .Failed)
+    t.took = 2_340_000_000
+    let text = t.list("/Users/ana", Space { total: 500_000_000_000, free: 20_000_000_000 })
+    assert text == """
+        8.0 GB in 40,005 files, measured in 2.3 seconds.
+        20.0 GB free of 500 GB on this disk.
+        Not counted: 1 folder that macOS keeps private.
+        Not counted: 1 folder that could not be opened.
+        Not counted: /Users/ana/Documents, left out on purpose.
+        Anything under 80 MB is not shown.
+
+           8.0 GB  /
+           8.0 GB  /Users  (Everyone's personal files)
+           5.0 GB  /Users/film.mov
+           3.0 GB  /Users/ana  (Your home folder)
+           3.0 GB  /Users/ana/node_modules  (Parts a coding project downloaded)
+
+        """
+}
+
+test "the list does not stop at the number of rows that fit in the window" {
+    let t = Tree.new("/x")
+    t.busy = 1
+    let films = Listing {}
+    for i in 0..80u64 { films.big.push(BigFile { name: "film $i.mov", bytes: 5_000_000_000 }) }
+    t.add(job(t, 0), move films)
+    let text = t.list("", Space {})
+    for i in 0..80u64 { assert text.contains("/x/film $i.mov\n") }
+}

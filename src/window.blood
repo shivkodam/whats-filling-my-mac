@@ -1,0 +1,322 @@
+/// The window: what it looks like, and what each click does.
+namespace filling
+
+/// Everything a person can do here, plus a regular nudge to show the latest numbers.
+@derive(Copy, Eq)
+pub enum Msg {
+    Refresh
+    Open { id: u32 }
+    ShowFile { ix: u32 }
+    ShowFolder
+    LookAgain
+    HideNames
+    MakeVideo
+}
+
+/// Something to say at the bottom of the window, instead of how the search is going.
+@derive(Copy, Eq)
+pub enum News {
+    Nothing
+    /// Finder could not show the last thing that was asked for.
+    Missing
+    Filming { percent: u64 }
+    Saved
+    NotSaved { why: CantSave }
+}
+
+/// What is on the screen right now.
+pub struct Screen {
+    pub picture: Picture = Picture {}
+    /// How many refreshes in a row found nothing new.
+    pub quiet: u64 = 0
+    /// Cover up names, for when somebody else can see your screen.
+    pub hide: bool = false
+    pub news: News = .Nothing
+    /// How the search went, in case a video is wanted.
+    pub story: Story = Story {}
+    /// The video being made. Empty when there is none.
+    pub shots: Vec<Shot> = []
+}
+
+const BLUE: u32 = 0x4c9aff
+const GREY: u32 = 0x8b8b95
+const BAR: f32 = 170.0
+/// How long until the numbers are refreshed.
+const BEAT: std.time.Duration = std.time.millis(50)
+/// This many refreshes make two seconds.
+const LONG_QUIET: u64 = 40
+
+/// Bars that stand in for covered names. Their widths only depend on which row they are in, never
+/// on the name.
+const COVERS: [f32; 8] = [148.0, 96.0, 172.0, 120.0, 84.0, 160.0, 108.0, 134.0]
+
+pub fn show(
+    tree: std.sync.Mutex<Tree>,
+    bell: std.sync.Channel<()>,
+    home: str,
+) -> () needs { Disk, Album, std.sys.Clock, ui.WindowHost, ui.desktop.Host } {
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    let camera: Option<Camera> = .None
+    let screen = Screen { picture: tree.with { mut t => t.picture(0, home, Disk.space(t.start)) } }
+    let look = ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.app.Size { w: 760.0, h: 720.0 }, min: .Some(ui.app.Size { w: 680.0, h: 420.0 }) }
+    }
+    while r.next(
+        mut screen,
+        { s, mut sh => {
+            sh.window_with(ui.app.MAIN, "What's filling my Mac?", look)
+            if !s.picture.finished { sh.every("refresh", BEAT, Msg.Refresh) }
+            if !s.shots.is_empty() { sh.frame() }
+        } },
+        { _w, s, mut v => draw(s, mut v) },
+        { mut s, move msg, mut _cmds => act(mut s, msg, tree, bell, home) },
+    ) { film(mut screen, mut camera, home) }
+}
+
+/// Does what a click, or the regular nudge, asks for.
+pub fn act(
+    mut s: Screen,
+    msg: Msg,
+    tree: std.sync.Mutex<Tree>,
+    bell: std.sync.Channel<()>,
+    home: str,
+) needs { Disk, std.sys.Clock, ui.desktop.Host } {
+    let at = s.picture.at
+    if msg != .Refresh && s.shots.is_empty() { s.news = .Nothing }
+    match msg {
+        .Open { id } => s.open(id, tree, home)
+        .Refresh => {
+            let before = s.picture.files
+            s.story.remember(tree.with { mut t => t.picture(0, home, Disk.space(t.start)) })
+            s.open(at, tree, home)
+            s.quiet = if s.picture.files == before { s.quiet + 1 } else { 0 }
+        }
+        .ShowFile { ix } => {
+            if !in_finder(tree.with { mut t => join(t.path(at), t.big[ix.to_u64()].name) }) { s.news = .Missing }
+        }
+        .ShowFolder => {
+            // The picture on the screen may have its names covered, so ask for a fresh one.
+            if !open_in_finder(tree.with { mut t => t.picture(at, home, Space {}) }) { s.news = .Missing }
+        }
+        .LookAgain => {
+            let now = std.sys.Clock.now()
+            tree.with { mut t => t = Tree.new(t.start, now, t.stay_out) }
+            s.story = Story {}
+            s.quiet = 0
+            s.open(0, tree, home)
+            for _ in 0..HELPERS { let _ = bell.send(()) }
+        }
+        .HideNames => {
+            s.hide = !s.hide
+            s.open(at, tree, home)
+        }
+        .MakeVideo => {
+            if !s.shots.is_empty() { return }
+            s.shots = tree.with { mut t => storyboard(s.story, t, home, Disk.space(t.start)) }
+            s.news = .Filming { percent: 0 }
+        }
+    }
+}
+
+fn Screen.open(mut s: Screen, at: u32, tree: std.sync.Mutex<Tree>, home: str) needs { Disk } {
+    let p = tree.with { mut t => t.picture(at, home, Disk.space(t.start)) }
+    s.picture = if s.hide { p.cover() } else { move p }
+}
+
+/// Takes the next picture of the video, if one is being made. One at a time, so that the window
+/// keeps working in between.
+fn film(mut s: Screen, mut camera: Option<Camera>, home: str) needs { Album, ui.WindowHost, ui.desktop.Host } {
+    if s.shots.is_empty() { return }
+    let c = std.mem.replace(mut camera, .None) ?? Camera.open()
+    c.take(s.shots[c.taken])
+    if c.taken < s.shots.len() {
+        s.news = .Filming { percent: c.taken * 100 / s.shots.len() }
+        camera = .Some(move c)
+        return
+    }
+    s.shots = []
+    s.news = match try save_in_movies(c.finish(), home) {
+        .Ok(path) => { let _ = in_finder(path); .Saved }
+        .Err(why) => .NotSaved { why }
+    }
+}
+
+/// Opens Finder at the folder being shown, by pointing at the biggest thing in it that is still
+/// there. Pointing at the folder itself would show nothing for the ones Finder hides, such as
+/// `.gemini` or `Library`.
+fn open_in_finder(p: Picture) -> bool needs { ui.desktop.Host } {
+    for r in p.rows {
+        let is_real = r.kind is .Folder { .. } || r.kind is .File { .. }
+        if is_real && in_finder(join(p.path, r.name)) { return true }
+    }
+    in_finder(p.path)
+}
+
+/// Opens Finder with this item selected. Says whether that worked.
+fn in_finder(path: str) -> bool needs { ui.desktop.Host } {
+    (try ui.desktop.reveal_file(path)).is_ok()
+}
+
+fn draw(s: Screen, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let page = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(24.0) })
+    v.col("page", ui.Box { h: .Fill, gap: 16.0, style: page }) { mut v =>
+        draw_disk(s.picture.space, t, mut v)
+        draw_trail(s.picture, t, mut v)
+        draw_rows(s.picture, .None, t, mut v)
+        draw_status(s, t, mut v)
+    }
+}
+
+/// The title, and how full the disk is.
+fn draw_disk(space: Space, t: ui.Theme, mut v: ui.View<Msg>) {
+    let title = v.style(ui.Style { font: ui.Font.sized(22.0, ui.FACE_SEMIBOLD) })
+    let muted = v.style(ui.Style { color: .Some(t.muted) })
+    let full: f32 = if space.total == 0 { 0.0 } else { (space.total - space.free).to_f32() / space.total.to_f32() }
+    v.col("disk", ui.Box { gap: 12.0 }) { mut v =>
+        v.row("line", ui.Box { align: .Center }) { mut v =>
+            v.text("title", "What's filling my Mac?", title)
+            v.space()
+            v.text("free", "${size(space.free)} free of ${size(space.total)}", muted)
+        }
+        ui.kit.meter(mut v, "full", full, 0.8, 0.9, 0.0, .Dark)
+    }
+}
+
+/// Where you are, with each step clickable to go back up.
+fn draw_trail(p: Picture, t: ui.Theme, mut v: ui.View<Msg>) {
+    let total = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD) })
+    let here = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), pad: ui.Insets.xy(8.0, 4.0) })
+    let back = v.style(ui.Style {
+        font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(t.muted), pad: ui.Insets.xy(8.0, 4.0)
+        radius: 6.0, bg: .Some(t.bg), hover_bg: .Some(t.border), border_w: 0.0
+    })
+    let arrow = ui.IconTint.Color { color: t.subtle }
+    let last = p.trail.len() - 1
+    // Lined up with the icons and the sizes in the list below.
+    v.row("trail", ui.Box { align: .Center, gap: 2.0, pad: ui.Insets { left: 4.0, right: 12.0, specified: true } }) { mut v =>
+        for i in 0..p.trail.len() {
+            // A long trail keeps its first step and the last three.
+            if last > 4 && i > 0 && i + 2 < last { continue }
+            if i > 0 { v.system_symbol("arrow$i", "chevron.right", 10.0, 9.0, 1, arrow) }
+            let step = p.trail[i]
+            if step.name.is_empty() {
+                v.row("step$i", ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, style: back }) { mut v =>
+                    if i < last { v.on_click(Msg.Open { id: step.id }) }
+                    draw_cover(48.0, t, mut v)
+                }
+            } else if i == last {
+                v.text("here", step.name, here)
+            } else {
+                v.button_styled("step$i", step.name, back, Msg.Open { id: step.id })
+            }
+        }
+        v.space()
+        v.text("total", size(p.bytes), total)
+    }
+}
+
+/// The row of the folder `pressed` looks as if the mouse is on it.
+fn draw_rows(p: Picture, pressed: Option<u32>, t: ui.Theme, mut v: ui.View<Msg>) {
+    let most: u64 = 1
+    for r in p.rows { most = std.num.max(most, r.bytes) }
+    // Each folder gets its own list, so opening one always starts at the top.
+    v.scroll("rows${p.at}", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
+        for i in 0..p.rows.len() {
+            let is_pressed = if pressed is .Some(id) { p.rows[i].kind == .Folder { id } } else { false }
+            draw_row(p.rows[i], i, most, is_pressed, t, mut v)
+        }
+    }
+}
+
+fn draw_row(r: Row, ix: u64, most: u64, pressed: bool, t: ui.Theme, mut v: ui.View<Msg>) {
+    let (symbol, tint, click): (str, u32, Option<Msg>) = match r.kind {
+        .Folder { id } => ("folder.fill", BLUE, .Some(.Open { id }))
+        .File { ix: file } => ("doc.fill", GREY, .Some(.ShowFile { ix: file }))
+        .Closed => ("lock.fill", GREY, .None)
+        .Rest => ("ellipsis", GREY, .None)
+        .Unseen => ("eye.slash.fill", GREY, .None)
+    }
+    let color = ui.Color.from_rgb(tint, 1.0)
+    let hover: Option<ui.Color> = if click is .Some(_) { .Some(t.surface) } else { .None }
+    let line = v.style(ui.Style {
+        pad: ui.Insets.xy(12.0, 0.0), radius: 8.0, hover_bg: hover, pressed_bg: hover
+        bg: if pressed { .Some(t.border) } else { .None }
+    })
+    let name = v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_MEDIUM) })
+    let note = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(t.muted) })
+    let amount = v.style(ui.Style { font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Right) })
+    let track = v.style(ui.Style { corners: .Capsule, bg: .Some(t.border), clip_children: true })
+    let fill = v.style(ui.Style { corners: .Capsule, bg: .Some(color) })
+
+    v.row_ix(ix, ui.Box { h: .Fixed(48.0), gap: 12.0, align: .Center, style: line }) { mut v =>
+        if click is .Some(msg) { v.on_click(msg) }
+        v.system_symbol("icon", symbol, 20.0, 15.0, 1, ui.IconTint.Color { color })
+        v.col("words", ui.Box { gap: 2.0 }) { mut v =>
+            if r.name.is_empty() {
+                draw_cover(COVERS[ix % COVERS.len()], t, mut v)
+            } else {
+                v.text_box("name", r.name, .Fill, .Fixed(18.0), name)
+            }
+            if !r.note.is_empty() { v.text_box("note", r.note, .Fill, .Fixed(15.0), note) }
+        }
+        if r.kind != .Closed {
+            v.row("bar", ui.Box { w: .Fixed(BAR), h: .Fixed(6.0), style: track }) { mut v =>
+                let share = r.bytes.to_f32() / most.to_f32()
+                v.rect("fill", ui.Box { w: .Fixed(std.num.max(BAR * share, 2.0)), h: .Fill, style: fill })
+            }
+            v.text_box("size", size(r.bytes), .Fixed(72.0), .Fixed(18.0), amount)
+        }
+    }
+}
+
+/// A bar where a name would be.
+fn draw_cover(width: f32, t: ui.Theme, mut v: ui.View<Msg>) {
+    let bar = v.style(ui.Style { radius: 4.0, bg: .Some(t.subtle.with_alpha(0.55)) })
+    v.row("cover", ui.Box { w: .Fixed(width), h: .Fixed(18.0), align: .Center }) { mut v =>
+        v.rect("bar", ui.Box { h: .Fixed(12.0), style: bar })
+    }
+}
+
+fn draw_status(s: Screen, t: ui.Theme, mut v: ui.View<Msg>) {
+    let strong = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM) })
+    let muted = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(t.muted) })
+    let quiet_button = ui.kit.ButtonStyle { size: .Sm }
+    let (headline, small) = status(s)
+    v.row("status", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        if !s.picture.finished || !s.shots.is_empty() { ui.kit.spinner(mut v, "busy", 12.0, t.muted) }
+        v.col("words", ui.Box { gap: 1.0 }) { mut v =>
+            v.text_box("headline", headline, .Fill, .Fixed(17.0), strong)
+            if !small.is_empty() { v.text_box("small", small, .Fill, .Fixed(15.0), muted) }
+        }
+        if s.picture.finished {
+            ui.kit.button(mut v, "again", "Look again", quiet_button, .Dark, Msg.LookAgain)
+            ui.kit.button(mut v, "video", "Make a video", quiet_button, .Dark, Msg.MakeVideo)
+        }
+        ui.kit.button(mut v, "hide", if s.hide { "Show names" } else { "Hide names" }, quiet_button, .Dark, Msg.HideNames)
+        ui.kit.button(mut v, "finder", "Show in Finder", quiet_button, .Dark, Msg.ShowFolder)
+    }
+}
+
+/// What the bottom of the window says: a headline, and something smaller underneath.
+pub fn status(s: Screen) -> (str, str) {
+    match s.news {
+        .Missing => return ("Finder could not show that", "It may have been moved or deleted.")
+        .Filming { percent } => return ("Making your video... $percent%", "Personal names are covered up.")
+        .Saved => return ("Your video is in Movies", "Watch it before you share it.")
+        .NotSaved { why: .HalfDone } => return ("Your Mac is too full for the video", "The part that did fit is in Movies. You can throw it away.")
+        .NotSaved { .. } => return ("The video could not be saved", "macOS would not let me put it in Movies.")
+        .Nothing => ()
+    }
+    let files = counted(s.picture.files, "file", "files")
+    if s.picture.finished {
+        let closed = counted(s.picture.closed, "folder", "folders")
+        let unseen = if s.picture.closed == 0 { "" } else { "Could not look inside $closed." }
+        ("$files in ${how_long(s.picture.took)}", move unseen)
+    } else if s.quiet >= LONG_QUIET {
+        ("Waiting for macOS", "If it is asking for permission, either answer is fine.")
+    } else {
+        ("Looking... $files", "${how_long(s.picture.took)} so far")
+    }
+}

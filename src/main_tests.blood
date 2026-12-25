@@ -1,0 +1,32 @@
+namespace filling
+
+test "a folder is found by its short name too, and a missing one is not made up" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("find")?
+        defer t.close()?
+        let movies = t.join("Movies")?
+        std.sys.Fs.make_dir_all(movies)?
+        std.sys.write_text(t.join("note.txt")?, "hello")?
+        std.sys.Fs.symlink(movies, t.join("shortcut")?)?
+        let full = std.path.resolve(movies)?
+        assert find_folder("${t.path()}/Movies/../Movies/") == .Some(full.clone())
+        assert find_folder(t.join("shortcut")?) == .Some(move full)
+        assert find_folder(t.join("note.txt")?) is .None
+        assert find_folder(t.join("nothing here")?) is .None
+        assert find_folder("/") == .Some("/")
+    }
+}
+
+test "a new file gets its full path, if there is a folder to put it in" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("place")?
+        defer t.close()?
+        let full = std.path.resolve(t.path())?
+        assert find_place("${t.path()}/search.gif") == .Some("$full/search.gif")
+        assert find_place("${t.path()}/../${std.path.file_name_in(.Posix, full)?}/a b.gif") == .Some("$full/a b.gif")
+        assert find_place("${t.path()}/nothing here/search.gif") is .None
+        let here = std.path.resolve(".")?
+        assert find_place("search.gif") == .Some(join(here, "search.gif"))
+        assert find_place("") is .None
+    }
+}

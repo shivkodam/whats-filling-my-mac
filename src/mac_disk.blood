@@ -1,0 +1,124 @@
+/// How `Disk` works on a real Mac. The rest of the app never sees any of this.
+namespace filling
+
+/// Room for one helping of folder contents from macOS.
+const HELPING: u64 = 65_536
+const IS_FILE: u32 = 1
+const IS_FOLDER: u32 = 2
+
+/// Set on an iCloud folder whose contents have not been downloaded. Looking inside would make
+/// macOS fetch them, so we leave it alone. It takes up no space anyway.
+const NOT_DOWNLOADED: u32 = 0x4000_0000
+
+/// Set on a folder that is really the doorway to another disk: a memory stick, an opened
+/// installer, a network drive. We do not go through those doors.
+const DOORWAY: u32 = 1
+
+/// Except these. macOS keeps parts of its own disk behind doorways, and they use up its space.
+/// (/System/Volumes/Data is left out on purpose: it is /Users, /Applications and so on again.)
+const OWN_DOORWAYS: [str; 3] = ["/System/Volumes/VM", "/System/Volumes/Preboot", "/System/Volumes/Update"]
+
+/// The form macOS fills in when asked how full a disk is.
+@repr(C)
+struct DiskFacts {
+    block_bytes: u32 = 0
+    _io_bytes: i32 = 0
+    blocks: u64 = 0
+    _free_blocks: u64 = 0
+    blocks_for_us: u64 = 0
+    _files: u64 = 0
+    _free_files: u64 = 0
+    _disk_id: [i32; 2] = [0; 2]
+    _owner: u32 = 0
+    _kind: u32 = 0
+    _flags: u32 = 0
+    _subkind: u32 = 0
+    _kind_name: [u8; 16] = [0; 16]
+    _mounted_on: [u8; 1024] = [0; 1024]
+    _mounted_from: [u8; 1024] = [0; 1024]
+    _spare: [u32; 8] = [0; 8]
+}
+
+pub shareable extern service MacDiskFacts {
+    fn ask(path: std.ffi.CStr, mut facts: DiskFacts) -> i32 fails { std.os.Errno } = "statfs";
+}
+
+pub layer Disk.ThisMac: Disk needs { std.os.Libc, walk.DarwinBulkSys, MacDiskFacts } {
+    fn look(path: str) -> Listing fails { CantLook } { look_inside(path)? }
+    fn space(path: str) -> Space { how_full(path) }
+}
+
+fn how_full(path: str) -> Space needs { MacDiskFacts } {
+    let facts = DiskFacts {}
+    let answered = provide { std.mem.Arena } {
+        try { MacDiskFacts.ask(std.ffi.CStr.from_str(path)?, mut facts)?; true } catch {
+            std.Malformed { .. } => false
+            std.os.Errno { .. } => false
+        }
+    }
+    if !answered { return Space {} }
+    let block = facts.block_bytes.to_u64()
+    Space { total: facts.blocks * block, free: facts.blocks_for_us * block }
+}
+
+fn look_inside(path: str) -> Listing needs { std.os.Libc, walk.DarwinBulkSys } fails { CantLook } {
+    try {
+        let dir = std.os.DirFd.open_dir_nofollow(path)?
+        defer std.os.DirFd.close_quiet(move dir)
+        let found = Listing {}
+        let helping = std.bytes.Bytes.with_capacity(HELPING)
+        loop {
+            let n = walk.bulk_read_dir_chunk(dir, .Identity, mut helping, HELPING)?
+            if n <= 0 { break }
+            sort_out(path, helping.view_of(), n.to_u64(), mut found)
+        }
+        move found
+    } catch {
+        std.os.Errno { code } => fail why_not(code)
+    }
+}
+
+fn why_not(code: i32) -> CantLook {
+    if code == std.os.EPERM || code == std.os.EACCES { return .Private }
+    // No longer there, or no longer a folder.
+    if code == std.os.ENOENT || code == std.os.ENOTDIR || code == std.os.ELOOP { return .Gone }
+    .Failed
+}
+
+/// Goes through `count` entries of one helping and files each one where it belongs.
+fn sort_out(path: str, raw: [u8], count: u64, mut found: Listing) {
+    let at: u64 = 0
+    for _ in 0..count {
+        match walk.bulk_decode_rec(raw, at, 0) {
+            .Truncated => break
+            .DotSkip { rec_end } => at = rec_end
+            .Malformed { rec_end } => at = rec_end
+            .Entry { rec_end, noff, raw_len, objtype, dev, ino, nlink, st_fl, mnt_status, dsize, .. } => {
+                at = rec_end
+                let twin: Option<FileId> = if nlink > 1 { .Some(FileId { disk: dev, number: ino }) } else { .None }
+                if objtype == IS_FOLDER {
+                    let name = std.text.from_utf8_slice(raw[noff..noff + raw_len]) catch { std.Malformed { .. } => continue }
+                    if goes_elsewhere(st_fl, mnt_status, path, name) { continue }
+                    found.folders.push(move name)
+                } else if objtype == IS_FILE && dsize >= BIG_FILE {
+                    let name = std.text.from_utf8_slice(raw[noff..noff + raw_len]) catch { std.Malformed { .. } => "(unreadable name)" }
+                    found.big.push(BigFile { name: move name, bytes: dsize, twin })
+                } else if twin is .Some(id) {
+                    found.twins.push(Twin { id, bytes: dsize })
+                } else {
+                    found.small_bytes += dsize
+                    found.small_files += 1
+                }
+            }
+        }
+    }
+}
+
+/// Whether what is behind this folder is not on this disk: it is still in iCloud, or on another disk.
+fn goes_elsewhere(flags: u32, mount: u32, path: str, name: str) -> bool {
+    if (flags & NOT_DOWNLOADED) != 0 { return true }
+    if (mount & DOORWAY) == 0 { return false }
+    let door = join(path, name)
+    for own in OWN_DOORWAYS { if door == own { return false } }
+    true
+}

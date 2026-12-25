@@ -1,0 +1,169 @@
+/// The score sheet: every folder found so far and how much is inside it.
+/// Nothing in this file touches the disk. It only adds up what it is told.
+namespace filling
+
+/// Where a folder stands in the search.
+@derive(Copy, Eq, Show)
+pub enum Status {
+    /// Not looked inside yet.
+    Waiting
+    /// Looked inside.
+    Seen
+    /// macOS would not let us look.
+    Private
+    /// We did not try, see `stay_out.blood`.
+    LeftOut
+    /// Something went wrong while looking.
+    Failed
+    /// It was gone by the time we got there.
+    Gone
+}
+
+pub struct Folder {
+    pub name: str
+    /// Which folder this one is in. The starting folder points at itself.
+    pub parent: u32
+    /// The folders inside this one sit side by side in `Tree.folders`.
+    pub first: u32 = 0
+    pub count: u32 = 0
+    /// Same idea for the big files inside this one, in `Tree.big`.
+    pub first_big: u32 = 0
+    pub count_big: u32 = 0
+    /// Everything inside, however deep. Grows while the search is running.
+    pub bytes: u64 = 0
+    /// Just the small files sitting directly in this folder.
+    pub small_bytes: u64 = 0
+    pub small_files: u64 = 0
+    pub status: Status = .Waiting
+}
+
+/// A folder that still needs looking at.
+pub struct Job {
+    pub id: u32
+    pub path: str
+}
+
+/// What a helper should do next.
+pub enum Next {
+    Look { job: Job }
+    /// Nothing right now, but another helper may still find more.
+    Wait
+    Finished
+}
+
+pub struct Tree {
+    /// Folder 0 is where the search started.
+    pub folders: Vec<Folder>
+    pub big: Vec<BigFile> = []
+    pub todo: Vec<Job> = []
+    /// How many folders are being looked at this very moment.
+    pub busy: u64 = 0
+    pub files: u64 = 0
+    /// How many folders ended up as `Private`, and how many as `Failed`.
+    pub private_folders: u64 = 0
+    pub failed_folders: u64 = 0
+    /// Files that have more than one name, so each is only counted once.
+    pub twins: Set<FileId> = Set.new()
+    /// The path the search started from.
+    pub start: str
+    /// Full paths of the folders to stay out of.
+    pub stay_out: Vec<str> = []
+    /// When the search began, and how long it had taken when the last folder came in. Both in
+    /// billionths of a second.
+    pub began: u64 = 0
+    pub took: u64 = 0
+}
+
+pub fn Tree.new(start: str, began: u64 = 0, stay_out: Vec<str> = []) -> Tree {
+    Tree {
+        folders: [Folder { name: start.clone(), parent: 0 }]
+        todo: [Job { id: 0, path: start.clone() }]
+        start: start.clone()
+        stay_out: [path.clone() for path in stay_out]
+        began
+    }
+}
+
+pub fn Tree.next(mut t: Tree) -> Next {
+    let job = t.todo.pop() catch { NotFound {} => return if t.busy == 0 { .Finished } else { .Wait } }
+    t.busy += 1
+    .Look { job: move job }
+}
+
+pub fn Tree.finished(t: Tree) -> bool { t.busy == 0 && t.todo.is_empty() }
+
+/// Writes down how one look inside a folder went, and how long the search has taken so far.
+pub fn Tree.write_down(mut t: Tree, move job: Job, move look: Result<Listing, CantLook>, now: u64) {
+    match move look {
+        .Ok(found) => t.add(move job, move found)
+        .Err(why) => t.give_up(move job, why)
+    }
+    t.took = now - t.began
+}
+
+/// Adds what was found inside a folder, and lines up the folders inside that one.
+pub fn Tree.add(mut t: Tree, move job: Job, move found: Listing) {
+    let id = job.id.to_u64()
+    t.busy -= 1
+    t.folders[id].status = .Seen
+
+    let inside = found.small_bytes
+    let small_files = found.small_files
+    for twin in found.twins {
+        if t.twins.insert(twin.id) {
+            inside += twin.bytes
+            small_files += 1
+        }
+    }
+    t.folders[id].small_bytes = inside
+    t.folders[id].small_files = small_files
+    t.files += small_files
+
+    t.folders[id].first_big = t.big.len().to_u32()
+    for file in move found.big {
+        if file.twin is .Some(twin) && !t.twins.insert(twin) { continue }
+        inside += file.bytes
+        t.files += 1
+        t.big.push(move file)
+    }
+    t.folders[id].count_big = t.big.len().to_u32() - t.folders[id].first_big
+
+    t.folders[id].first = t.folders.len().to_u32()
+    t.folders[id].count = found.folders.len().to_u32()
+    for name in move found.folders {
+        let path = join(job.path, name)
+        let leave = t.stay_out.contains(path)
+        if !leave { t.todo.push(Job { id: t.folders.len().to_u32(), path: move path }) }
+        t.folders.push(Folder { name: move name, parent: job.id, status: if leave { .LeftOut } else { .Waiting } })
+    }
+
+    // Everything above this folder just got bigger too.
+    let at = id
+    loop {
+        t.folders[at].bytes += inside
+        if at == 0 { break }
+        at = t.folders[at].parent.to_u64()
+    }
+}
+
+/// Notes that a folder could not be looked at.
+pub fn Tree.give_up(mut t: Tree, move job: Job, why: CantLook) {
+    t.busy -= 1
+    let id = job.id.to_u64()
+    match why {
+        .Private => { t.folders[id].status = .Private; t.private_folders += 1 }
+        .Failed => { t.folders[id].status = .Failed; t.failed_folders += 1 }
+        .Gone => t.folders[id].status = .Gone
+    }
+}
+
+/// The full path of a folder, worked out by walking up to the start.
+pub fn Tree.path(t: Tree, id: u32) -> str {
+    if id == 0 { return t.start.clone() }
+    let f = id.to_u64()
+    join(t.path(t.folders[f].parent), t.folders[f].name)
+}
+
+pub fn join(folder: str, name: str) -> str {
+    if folder == "/" { "/$name" } else { "$folder/$name" }
+}

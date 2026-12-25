@@ -1,0 +1,28 @@
+/// The helpers that go through the folders one by one.
+///
+/// Read the first line of `help_out` as a contract: it `needs` a `Disk` and a clock, and nothing
+/// else. That is the whole list of things it is able to do to your Mac.
+namespace filling
+
+/// How many helpers work at once. On a quiet Mac, four were the fastest. On a busy one, eight finish
+/// a little sooner, but they use twice as much of the processor and slow everything else down.
+pub const HELPERS: u64 = 4
+
+/// How long a helper with nothing to do waits before checking again.
+const NAP: std.time.Duration = std.time.millis(1)
+
+/// Keeps looking inside folders and writing down what it finds, until none are left.
+pub fn help_out(tree: std.sync.Mutex<Tree>) needs { Disk, std.sys.Clock } {
+    loop {
+        let next = tree.with { mut t => t.next() }
+        match move next {
+            .Finished => return
+            .Wait => std.sys.Clock.sleep(NAP)
+            .Look { job } => {
+                let look = try Disk.look(job.path)
+                let now = std.sys.Clock.now()
+                tree.with { mut t => t.write_down(move job, move look, now) }
+            }
+        }
+    }
+}

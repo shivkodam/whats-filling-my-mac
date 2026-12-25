@@ -1,0 +1,59 @@
+/// Reads what was typed after the app's name, for people and AI helpers who start it from a
+/// Terminal window. Opened with a double click there is nothing to read, and it shows the window.
+namespace filling
+
+pub const VERSION: str = "1.0.0"
+
+pub const HELP: str = """
+    What's filling my Mac? It looks and measures. It never changes, moves or deletes your files.
+
+      whats-filling-my-mac                    Open the window
+      whats-filling-my-mac --list             Print the biggest folders and files as text
+      whats-filling-my-mac --video FILE.gif   Save a video of a search, with personal names covered
+
+      --look-in FOLDER   Look in one folder instead of the whole Mac
+      --no-questions     Leave out Documents, Library and other folders macOS would ask about
+      --help             Show this
+      --version          Show which version this is
+
+    """
+
+@derive(Eq, Show)
+pub enum Wish {
+    Window
+    List
+    Video { file: str }
+    Help
+    Version
+    /// Something was typed that means nothing to us.
+    Unclear { problem: str }
+}
+
+@derive(Eq, Show)
+pub struct Order {
+    pub wish: Wish = .Window
+    /// The folder to look in.
+    pub start: str = "/"
+    /// Stay out of every folder that macOS would ask permission for.
+    pub no_questions: bool = false
+}
+
+pub fn read_order(words: [str]) -> Order {
+    let order = Order {}
+    loop (i: u64 = 0) {
+        if i == words.len() { return move order }
+        // The word after this one, for the options that need one.
+        let next = if i + 1 < words.len() { words[i + 1].clone() } else { "" }
+        match words[i] {
+            "--list" => { order.wish = .List; continue(i + 1) }
+            "--no-questions" => { order.no_questions = true; continue(i + 1) }
+            "--look-in" if !next.is_empty() => { order.start = move next; continue(i + 2) }
+            "--video" if !next.is_empty() => { order.wish = .Video { file: move next }; continue(i + 2) }
+            "--help" => return Order { wish: .Help }
+            "--version" => return Order { wish: .Version }
+            "--look-in" => return Order { wish: .Unclear { problem: "--look-in needs the name of a folder after it." } }
+            "--video" => return Order { wish: .Unclear { problem: "--video needs the name of a new .gif file after it." } }
+            _ => return Order { wish: .Unclear { problem: "I don't know what \"${words[i]}\" means." } }
+        }
+    }
+}

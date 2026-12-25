@@ -1,0 +1,50 @@
+/// The rules are only text here. `tools/try-to-cheat.sh` checks that macOS really enforces them: a
+/// test cannot do that, because it would lock itself up as well.
+namespace filling
+
+const APP: str = "/Users/ana/Applications/What's Filling My Mac.app"
+
+test "everything is forbidden, except making the one file that was asked for" {
+    let nothing = rules(.Nothing, APP)
+    for right in ["file-write*", "network*", "process-exec*", "process-fork", "job-creation", "appleevent-send", "lsopen"] {
+        assert nothing.contains(right)
+    }
+    assert nothing.contains("(deny user-preference-write)")
+    assert nothing.contains("(deny signal)(allow signal (target self))")
+    assert !nothing.contains("allow file-write")
+    let file = "(require-all (vnode-type REGULAR-FILE) (literal \"/tmp/search.gif\"))"
+    assert rules(.File { path: "/tmp/search.gif" }, APP) == "$nothing(allow file-write-create $file)"
+}
+
+test "it cannot ask the parts of macOS that get around the lock" {
+    let text = rules(.OwnVideos { folder: "/Users/ana/Movies" }, APP)
+    for name in ["nsurlsessiond", "dnssd.service", "trustd", "trustd.agent", "quicklook.ThumbnailsAgent", "DiskArbitration.diskarbitrationd"] {
+        assert text.contains("(deny mach-lookup (global-name \"com.apple.$name\"))")
+    }
+}
+
+test "it can only open files that belong to macOS, and its own" {
+    let text = rules(.Nothing, APP)
+    let closed = "(deny file-read-data file-read-xattr (vnode-type REGULAR-FILE))"
+    let open = "(allow file-read-data file-read-xattr (subpath \"/System\")(subpath \"/Library\")(subpath \"/usr/lib\")(subpath \"/usr/share\")(subpath \"/private/etc\")(subpath \"/private/var/db\")"
+    assert text.ends_with("$closed$open(subpath \"$APP\"))")
+    // Nobody knows where the app is.
+    assert rules(.Nothing, "").ends_with("$closed$open)")
+}
+
+test "the window may only make its own videos" {
+    let text = rules(.OwnVideos { folder: "/Users/ana/Movies" }, APP)
+    assert text.starts_with(rules(.Nothing, APP))
+    assert text.ends_with("(allow file-write-create (require-all (vnode-type REGULAR-FILE) (subpath \"/Users/ana/Movies\") (regex #\"/What's filling my Mac( [0-9]+)?[.]gif$$\")))")
+}
+
+test "a strange name cannot add a rule of its own" {
+    let text = rules(.File { path: "/tmp/\") (allow file-write*) (\\\".gif" }, APP)
+    assert text.ends_with("(literal \"/tmp/\\\") (allow file-write*) (\\\\\\\".gif\")))")
+}
+
+test "the app knows which files are its own" {
+    assert own_place("$APP/Contents/MacOS/whats-filling-my-mac") == APP
+    assert own_place("/Users/ana/build/whats-filling-my-mac") == "/Users/ana/build/whats-filling-my-mac"
+    assert own_place("/Users/ana/Contents/MacOS/whats-filling-my-mac") == "/Users/ana/Contents/MacOS/whats-filling-my-mac"
+}

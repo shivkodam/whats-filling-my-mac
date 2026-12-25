@@ -1,0 +1,46 @@
+/// The only part of the app that can save anything, and all it can save is a new video.
+namespace filling
+
+/// Finder shows the Movies folder with a little film on it, so that is where people will look.
+const PLACE: str = "Movies"
+const TITLE: str = "What's filling my Mac"
+
+@derive(Copy, Eq, Show)
+pub enum CantSave {
+    /// Something with that name is already there. It is left alone.
+    Taken
+    /// macOS would not let it.
+    Refused
+    /// The disk filled up half way. The unfinished video is still there, because tidying it up
+    /// would mean putting a way to delete files into this app.
+    HalfDone
+}
+
+pub service Album {
+    /// Saves a video as a new file. It never replaces one: if the name is taken, it fails.
+    fn save(path: str, video: [u8]) fails { CantSave }
+}
+
+/// Saves a video in Movies, under the first name that is still free, and says where.
+pub fn save_in_movies(video: [u8], home: str) -> str needs { Album } fails { CantSave } {
+    let folder = join(home, PLACE)
+    loop (n: u64 = 1) {
+        let path = if n == 1 { "$folder/$TITLE.gif" } else { "$folder/$TITLE $n.gif" }
+        match try Album.save(path, video) {
+            .Ok(_) => return move path
+            .Err(.Taken) => continue(n + 1)
+            .Err(why) => fail why
+        }
+    }
+}
+
+pub layer Album.OnDisk: Album needs { std.sys.Fs } {
+    fn save(path: str, video: [u8]) fails { CantSave } {
+        let file = std.sys.Fs.open(path, .CreateNew) catch {
+            std.sys.IoError { kind, .. } => fail if kind == .Exists { CantSave.Taken } else { CantSave.Refused }
+        }
+        let written = try std.sys.Fs.write_all(file, video)
+        let closed = try std.sys.Fs.close(move file)
+        if written.is_err() || closed.is_err() { fail .HalfDone }
+    }
+}
