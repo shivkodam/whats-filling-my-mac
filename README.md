@@ -16,9 +16,9 @@ Paste this into Terminal:
 curl -fsSL https://raw.githubusercontent.com/shivkodam/whats-filling-my-mac/main/install.sh | sh
 ```
 
-You need a Mac with an Apple chip (M1 or newer) and macOS 15 or newer. The app is 2 MB and goes into
-the Applications folder inside your home folder. It needs no password and no account.
-[`install.sh`](install.sh) is short, if you'd like to read it first.
+This downloads the finished app, 2 MB, and puts it in the Applications folder inside your home folder.
+It needs no password and no account. [`install.sh`](install.sh) is short, if you'd like to read it first.
+You need a Mac with an Apple chip (M1 or newer) and macOS 15 or newer.
 
 **If your Mac says "Possible malware, Paste blocked":** it says that about any line copied from a
 website, to people who rarely use Terminal. It's a good question to be asked. This way of installing
@@ -31,12 +31,16 @@ Documents. Either answer is fine. Folders you say no to are left out, and the ap
 To remove it, drag it to the Trash.
 
 <details>
-<summary>Why is there no download button?</summary>
+<summary>Can't I just download it?</summary>
 
-macOS stops every downloaded app whose maker hasn't joined Apple's developer program, which costs $99
-a year. This project hasn't joined yet. There is a zip on the
-[releases page](https://github.com/shivkodam/whats-filling-my-mac/releases), but the first time you
-open it you have to allow it under System Settings > Privacy & Security > Open Anyway.
+You can: [whats-filling-my-mac.zip](https://github.com/shivkodam/whats-filling-my-mac/releases/latest/download/whats-filling-my-mac.zip).
+But macOS refuses to open a downloaded app whose maker hasn't joined Apple's developer program, which
+costs $99 a year. This project hasn't joined yet. To open the app anyway:
+
+1. Drag it from Downloads to Applications, and open it there.
+2. When your Mac says it can't check the app, click Done.
+3. In System Settings, click Privacy & Security, scroll down, click Open Anyway and type your Mac's
+   password.
 
 Every release is built by GitHub from the code you see here. You can check that a zip is the real one:
 
