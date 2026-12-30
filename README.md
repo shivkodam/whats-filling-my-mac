@@ -1,5 +1,7 @@
 # What's filling my Mac?
 
+[![BloodPkg](https://bloodpkg.org/badge/shivkodam/whats-filling-my-mac.svg)](https://bloodpkg.org/pkg/shivkodam/whats-filling-my-mac/)
+
 A small, free Mac app that goes through every folder on your disk, shows you the biggest ones, and
 says what they are in plain words. **It can look. It can't delete anything.**
 
